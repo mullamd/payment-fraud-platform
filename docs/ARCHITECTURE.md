@@ -35,8 +35,8 @@ flowchart LR
 | GenAI | Amazon Bedrock (Claude) | Text-to-SQL for analysts, case summaries, daily briefing |
 | Analyst UI | Python Streamlit on Amazon EKS, deployed with Helm | Live feed, dashboards, drill-down, "Ask AI" panel |
 | Image registry | Amazon ECR + Amazon Inspector | Stores the three container images; vulnerability scanning |
-| Infrastructure | AWS CloudFormation (one root stack + nested stacks) | All AWS resources as code |
-| CI/CD | GitLab CI/CD with OIDC | Build, scan, deploy, verify, promote |
+| Infrastructure | AWS CloudFormation in the separate `cloudformation-infra` repository | All AWS resources and permissions as code |
+| CI/CD | GitLab CI/CD with OIDC, one pipeline per repository | Infrastructure pipeline deploys resources; application pipeline tests, builds, pushes images and updates the services |
 
 ## 3. Kafka design
 
@@ -92,45 +92,81 @@ The Bedrock model ID is a parameter so a smaller, cheaper model can be used wher
 - Images scanned by Amazon Inspector; deployments are blocked on critical vulnerabilities (see [WORKFLOW.md](WORKFLOW.md)).
 - Synthetic data only.
 
-## 8. Infrastructure layout
+## 8. Two repositories
 
-One CloudFormation **root stack per environment** (`pfp-dev`, `pfp-sit`, `pfp-preprod`, `pfp-prod`) composed of nested stacks:
+Infrastructure and application are kept in **separate repositories with separate pipelines**, the way platform teams and application teams split responsibility in a bank.
 
-```
-infra/
-├── bootstrap/bootstrap.yaml      # one-time: GitLab OIDC role + artifact bucket
-├── main.yaml                     # root stack
-├── nested/
-│   ├── network.yaml              # VPC, subnets, gateway endpoints
-│   ├── security.yaml             # KMS, security groups, IAM roles
-│   ├── data.yaml                 # S3, Glue, Athena, DynamoDB
-│   ├── registry.yaml             # ECR repositories + lifecycle policies
-│   ├── msk.yaml                  # MSK cluster        (EnableStreaming)
-│   ├── eks.yaml                  # EKS + node group   (EnableEks)
-│   ├── fraud-scoring.yaml        # Scoring Lambda     (EnableStreaming)
-│   ├── fraud-alerting.yaml       # Alert Lambda + SNS
-│   └── observability.yaml        # dashboards, alarms, budget
-├── parameters/{dev,sit,preprod,prod}.json
-└── policies/                     # cfn-guard rules
-```
+| Repository | Contains | Never contains |
+|---|---|---|
+| `cloudformation-infra` | CloudFormation for **every** AWS resource and permission | Application code |
+| `payment-fraud-platform` (this repository) | Application and data pipeline code, tests, Dockerfiles, Helm chart | CloudFormation or any resource creation |
 
-- `EnableStreaming` and `EnableEks` are CloudFormation **Conditions** used to create or remove MSK and EKS on demand (see [COST.md](COST.md)).
-- Stateful resources (S3, DynamoDB) use `DeletionPolicy: Retain`; the root stack has termination protection in pre-prod and prod.
-- Nested stacks pass values through outputs (`!GetAtt Network.Outputs.VpcId`), so there are no cross-stack exports to manage.
+### What `cloudformation-infra` creates
+
+| Product | Resources for this platform |
+|---|---|
+| `network` | VPC, private and public subnets, routing, S3 and DynamoDB gateway endpoints |
+| `platform` | KMS keys, IAM roles (scoring, alerting, UI pod, GitLab OIDC deploy roles), security groups, SSM parameters |
+| `data` | S3 data lake, Glue catalog, Athena workgroup, DynamoDB tables, the Scoring and Alert Lambda functions with their MSK and DynamoDB Streams triggers |
+| `observability` | SNS topics, EventBridge rules (including the security gate), CloudWatch alarms and dashboards, budget alerts |
+| `streaming` (planned) | Amazon MSK cluster |
+| `containers` (planned) | Amazon EKS cluster and node group, ECR repositories |
+
+Each product has a reusable `template.yaml` and per-environment parameters, so the same template is deployed to dev, SIT, pre-prod and prod.
+
+### What this repository does
+
+It never creates AWS resources. Its pipeline:
+
+1. Tests and builds the code.
+2. Pushes container images to the ECR repositories created by `cloudformation-infra`.
+3. Updates the running services:
+   - Lambda: `aws lambda update-function-code --image-uri <image>`, then publishes a version and moves the `live` alias.
+   - Streamlit: `helm upgrade` on the EKS cluster.
+
+The Helm chart lives here because it describes how to deploy the application onto EKS, not how to build EKS.
+
+### The contract between the repositories
+
+`cloudformation-infra` writes the values the application needs to **SSM Parameter Store**; the application pipeline reads them. Neither repository hard-codes the other's resource names or IDs.
+
+| Parameter (example for dev) | Written by product | Read by |
+|---|---|---|
+| `/pfp/dev/containers/ecr/fraud-scoring` | `containers` | build job (push target) |
+| `/pfp/dev/data/lambda/fraud-scoring` | `data` | Lambda deploy job |
+| `/pfp/dev/containers/eks/cluster-name` | `containers` | Helm deploy job |
+| `/pfp/dev/streaming/msk/bootstrap-brokers` | `streaming` | Lambda environment, simulator |
+| `/pfp/dev/data/dynamodb/decisions-table` | `data` | services at runtime |
+
+### First-time setup order
+
+A container-image Lambda can only be created when its image already exists, so the first deployment follows this order:
+
+1. `cloudformation-infra`: `network`, `platform`, `containers` (ECR repositories exist).
+2. `payment-fraud-platform`: build and push the first images.
+3. `cloudformation-infra`: `data`, `streaming`, `observability` (Lambda functions are created from those images).
+4. From then on, releases are application-only: build, push, update the services.
+
+When a change needs new infrastructure (for example a new DynamoDB table), the `cloudformation-infra` merge request is merged first, then the `payment-fraud-platform` merge request that uses it.
+
+### Infrastructure conventions
+
+- MSK and EKS are created and removed on demand to control cost (see [COST.md](COST.md)).
+- Stateful resources (S3, DynamoDB) use `DeletionPolicy: Retain`, with termination protection in pre-prod and prod.
 
 ## 9. Container images
 
-| Image | Runs on | Deployed by |
-|---|---|---|
-| `fraud-scoring` | AWS Lambda | CloudFormation (image tag parameter) |
-| `fraud-alert` | AWS Lambda | CloudFormation (image tag parameter) |
-| `fraud-analytics-ui` | Amazon EKS | Helm chart `helm/fraud-analytics-ui` |
+| Image | Runs on | Resource created by | Updated by |
+|---|---|---|---|
+| `fraud-scoring` | AWS Lambda | `cloudformation-infra` (`data`) | This repository: `update-function-code` + alias |
+| `fraud-alert` | AWS Lambda | `cloudformation-infra` (`data`) | This repository: `update-function-code` + alias |
+| `fraud-analytics-ui` | Amazon EKS | `cloudformation-infra` (`containers`) | This repository: Helm chart `helm/fraud-analytics-ui` |
 
 Images are tagged with the commit SHA and never with `latest`.
 
 ## 10. Production differences (documented trade-offs)
 
-This project keeps costs low. In a real bank the following would change, and the templates are parameterised to support it:
+This project keeps costs low. In a real bank the following would change, and the infrastructure templates are parameterised to support it:
 
 | This project | Production bank setup |
 |---|---|
