@@ -2,6 +2,33 @@
 
 How a change moves from a developer's laptop to production.
 
+## 0. Two repositories, two pipelines
+
+| | A. Infrastructure: `cloudformation-infra` | B. Application: `payment-fraud-platform` (this repository) |
+|---|---|---|
+| Changes | CloudFormation templates and parameters | Application and data pipeline code, Dockerfiles, Helm chart |
+| Pipeline | Validate → merge request → approved deploy → CloudFormation creates or updates resources | Test → build → push image to ECR → deploy job updates the running service |
+| AWS permissions | Create and update infrastructure and IAM | Push images, update Lambda code and aliases, run Helm on EKS. Cannot create infrastructure |
+
+**A. Infrastructure deployment**
+
+1. Developer changes a product, for example `products/network/template.yaml`.
+2. Pushes a feature branch to GitLab.
+3. GitLab CI validates the template (cfn-lint, cfn-guard).
+4. A merge request is reviewed and merged.
+5. An approved deployment pipeline authenticates to AWS with OIDC.
+6. AWS CloudFormation creates or updates the resources.
+
+**B. Application deployment** (the rest of this document)
+
+1. Developer changes application or data pipeline code.
+2. GitLab CI tests and builds the code.
+3. CI pushes the container images to Amazon ECR.
+4. A deployment job updates the application on its target service (Lambda or EKS).
+5. The application uses the infrastructure and permissions configured by `cloudformation-infra`.
+
+The pipelines are independent. A template change does not rebuild the application image, and pushing an image to ECR does not update the application by itself: only the deployment job does. When a change needs new infrastructure, the `cloudformation-infra` merge request is merged first.
+
 ## 1. Branching strategy
 
 | Branch | Purpose | Rules |
@@ -15,29 +42,31 @@ How a change moves from a developer's laptop to production.
 
 **Commit messages** follow Conventional Commits: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, `ci:`.
 
-## 2. Developer workflow
+Both repositories use the same branching rules.
+
+## 2. Developer workflow (application)
 
 1. `git switch -c feature/PFP-123-short-description`
 2. Commit and push. The pipeline runs lint, unit tests, and security scans.
 3. Optionally run the manual `deploy:dev` job to try the change in dev.
-4. Open a merge request to `main`; the pipeline adds a CloudFormation change set preview.
+4. Open a merge request to `main`.
 5. Review, resolve all threads, merge.
 6. `main` builds once and promotes automatically to dev and SIT.
 7. Pre-prod and prod are deployed by approval; prod only from a release tag.
 
-## 3. End-to-end pipeline
+## 3. Application pipeline
 
 ```mermaid
 flowchart TD
     A[Push to feature branch] --> B[Merge request]
     B --> C[Merge to main]
-    C --> D[Build pipeline<br/>lint · tests · SAST · secrets · deps<br/>cfn-lint · cfn-guard]
+    C --> D[Validate<br/>lint · tests · SAST · secrets · deps]
     D --> E[Build 3 images<br/>push to ECR as sha tag]
     E --> F[Amazon Inspector scan]
     F --> G{EventBridge gate<br/>critical CVEs?}
     G -- yes --> H[Block deploy<br/>SNS alert]
     G -- no --> I[API destination<br/>triggers GitLab deploy pipeline]
-    I --> J[CloudFormation change set + deploy]
+    I --> J[Update Lambda code<br/>publish version · move live alias]
     J --> K[helm upgrade --atomic --wait]
     K --> L[Post-deploy verification]
     L --> M[dev → SIT → pre-prod → prod]
@@ -47,15 +76,14 @@ flowchart TD
 
 | Stage | Jobs |
 |---|---|
-| `validate` | ruff, pytest, GitLab SAST, secret detection, dependency scanning, cfn-lint, cfn-guard |
+| `validate` | yamllint, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
 | `build` | `docker build` for `fraud-scoring`, `fraud-alert`, `fraud-analytics-ui`; container scanning; push to ECR with tag `sha-<commit>` |
-| `package` | `aws cloudformation package` uploads nested templates to the artifact bucket |
-| `plan` | Create change set; publish summary to the merge request / job log |
-| `deploy` | Execute change set; `helm upgrade --install` for the UI |
+| `deploy` | Read resource names from SSM; `aws lambda update-function-code` + publish version + update `live` alias; `helm upgrade --install` for the UI |
 | `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
 | `notify` | SNS email with result |
-| manual | `platform-up`, `platform-down`, `helm-rollback`, `destroy-all` |
-| scheduled | Nightly `platform-down`, weekly drift detection |
+| manual | `lambda-rollback`, `helm-rollback` |
+
+Infrastructure jobs (cfn-lint, cfn-guard, change sets, creating and removing MSK and EKS, drift detection, teardown) run in the `cloudformation-infra` pipeline.
 
 ## 4. Security gate (EventBridge)
 
@@ -78,7 +106,7 @@ Images are built once on `main` and the **same image tag** is promoted through e
 | dev | Automatic on merge to `main` | Health checks + smoke test |
 | SIT | Automatic after dev passes | Integration tests |
 | pre-prod | Manual approval | Load test, security checks, 10-minute bake |
-| prod | Release tag `v*` + manual approval + change set review | Smoke test, 10-minute bake, monitoring |
+| prod | Release tag `v*` + manual approval | Smoke test, 10-minute bake, monitoring |
 
 Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
@@ -101,5 +129,5 @@ helm upgrade --install fraud-analytics-ui ./helm/fraud-analytics-ui \
 - Protected branch `main` (merge: Maintainers, push: No one, force push off).
 - Protected tags `v*`.
 - Protected environments `preprod` and `prod`.
-- Separate OIDC IAM role per environment, so the dev role cannot change prod.
+- Separate OIDC IAM role per environment **and per repository**: the application role can push images and update services but cannot create infrastructure, and the dev role cannot change prod. The roles are defined in `cloudformation-infra` (`platform` product).
 - CI/CD runs on a GitLab Runner on the developer machine (Docker executor) to avoid shared-runner minute limits.
