@@ -15,11 +15,13 @@ A learning guide for building this project from scratch. Each step explains **wh
 | 2 | Set up Git locally and push `main` | ✅ Done |
 | 3 | Protect `main` and configure merge requests | ✅ Done |
 | 4 | First feature branch: project documentation | ✅ Done |
-| 5 | Project structure and dependencies | ⏳ Next |
-| 6 | Local Kafka and DynamoDB in Docker | |
-| 7 | Transaction simulator | |
-| 8 | Fraud rules engine and unit tests | |
-| 9+ | ML model, Lambdas, Streamlit, CloudFormation, pipeline, promotion | |
+| 5 | Starter CI/CD pipeline (`.gitlab-ci.yml`) | ✅ Done |
+| 6 | Merging in practice: rebase, squash, clean up | ✅ Done |
+| 7 | Project structure and dependencies | ⏳ Next |
+| 8 | Local Kafka and DynamoDB in Docker | |
+| 9 | Transaction simulator | |
+| 10 | Fraud rules engine and unit tests | |
+| 11+ | ML model, Lambdas, Streamlit, CloudFormation, full pipeline, promotion | |
 
 ---
 
@@ -155,7 +157,7 @@ Make `main` impossible to change except through a reviewed merge request.
 | Enable "Delete source branch" by default | On |
 | Squash commits when merging | Encourage |
 | All threads must be resolved | On |
-| Pipelines must succeed | Off for now, turned on once the pipeline exists (otherwise every merge is blocked) |
+| Pipelines must succeed | Turned on in Step 6, after the pipeline exists on `main`. Turning it on earlier blocks every merge, because branches without a pipeline can never "succeed" |
 
 > Do not confuse **Settings → Merge requests** (configuration) with the **Merge requests** list in the main menu.
 
@@ -192,11 +194,11 @@ Then in GitLab:
 3. Review the **Changes** tab.
 4. Click **Merge**. The source branch is deleted automatically.
 
-Update your local `main` afterwards:
+Update your local `main` afterwards (see Step 6 for why `-D` is needed after a squash merge):
 ```powershell
 git switch main
 git pull
-git branch -d feature/PFP-001-project-docs
+git branch -D feature/PFP-001-project-docs
 ```
 
 ### Why
@@ -215,11 +217,11 @@ gitGraph
     commit id: "docs"
     checkout main
     merge feature/PFP-001-project-docs id: "MR !1"
-    branch feature/PFP-002-project-structure
-    checkout feature/PFP-002-project-structure
-    commit id: "structure"
+    branch feature/PFP-002-ci-pipeline
+    checkout feature/PFP-002-ci-pipeline
+    commit id: "pipeline"
     checkout main
-    merge feature/PFP-002-project-structure id: "MR !2"
+    merge feature/PFP-002-ci-pipeline id: "MR !2"
 ```
 
 Every future step follows the same loop:
@@ -232,6 +234,137 @@ Every future step follows the same loop:
 
 ---
 
-## Next: Step 5, project structure and dependencies
+## Step 5: Starter CI/CD pipeline (`.gitlab-ci.yml`)
 
-Folders for infrastructure, services, Helm, ML, local development, and scripts; `requirements.txt`; `.gitattributes` for consistent line endings.
+### What
+A first GitLab pipeline that checks every change automatically. It starts small and grows into the full pipeline described in [WORKFLOW.md](WORKFLOW.md).
+
+| Job | Stage | Runs when |
+|---|---|---|
+| `lint:yaml` | validate | Always: checks every YAML file |
+| `secret_detection` | test | Always: GitLab scans for leaked passwords, keys, tokens |
+| SAST | test | Automatically once source code exists |
+| `lint:python` (ruff) | validate | Once `.py` files exist |
+| `test:unit` (pytest + coverage) | test | Once tests exist |
+| `validate:cloudformation` (cfn-lint) | validate | Once `infra/` templates exist |
+
+### How
+1. Create a branch from `main`: `git switch -c feature/PFP-002-ci-pipeline`
+2. Add `.gitlab-ci.yml` and `.yamllint.yml` in the **repository root**.
+3. Check the YAML locally before pushing (same check the pipeline runs):
+   ```powershell
+   python -m pip install yamllint
+   python -m yamllint --strict -c .yamllint.yml .
+   ```
+4. Commit, push, open a merge request, and watch **Build → Pipelines**.
+
+Key parts of the file:
+
+```yaml
+workflow:            # one pipeline per change, no duplicates
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH =~ /^(feature|hotfix)\//
+
+include:             # GitLab-maintained security scanners (free tier)
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  - template: Jobs/SAST.gitlab-ci.yml
+
+lint:python:
+  rules:
+    - exists: ["**/*.py"]   # job switches on by itself when code appears
+```
+
+### Why
+
+| Decision | Reason |
+|---|---|
+| File name `.gitlab-ci.yml` in the root | GitLab only looks for this exact name and location. Another name means no pipeline runs |
+| Start the pipeline early | Every change is checked from day one, so problems are caught when they are small |
+| `workflow: rules` | Without them, a push to a branch with an open merge request starts two pipelines (branch + MR), wasting minutes |
+| `rules: exists` | Jobs for code that does not exist yet are skipped instead of failing |
+| Secret detection on every change | Leaked credentials are one of the most common and costly security incidents |
+| Stages defined up front (build, deploy, verify, notify) | Later steps just add jobs to existing stages |
+| `interruptible: true` | A new push cancels the outdated pipeline |
+
+As the pipeline grows, `.gitlab-ci.yml` stays the entry point and job definitions move into a `ci/` folder using `include: local:`.
+
+> **Runners:** gitlab.com provides free shared runners (400 minutes per month on the free tier). Some new accounts must verify their identity before shared runners work. If jobs stay *pending*, verify the account or register your own runner.
+
+---
+
+## Step 6: Merging in practice: rebase, squash, clean up
+
+### What
+What actually happens when you merge several merge requests, and how to keep your local repository in sync afterwards.
+
+### Rebase: "Fast forward merge is not possible. Please rebase."
+
+If `main` changes after you create your branch (because another merge request was merged first), GitLab blocks the merge:
+
+```
+Merge blocked: Fast forward merge is not possible. Please rebase.
+The source branch is 2 commits behind the target branch.
+```
+
+**Fix:** click **Rebase** on the merge request, wait for the pipeline, then **Merge**.
+
+- **Rebase** replays your commits on top of the latest `main` and **runs the pipeline**.
+- **Rebase without pipeline** skips the checks. Avoid it: the whole point is to test your change together with the latest `main`.
+
+**Why:** with *semi-linear history*, what you tested is exactly what gets merged. It prevents "it worked on my branch" failures caused by someone else's change.
+
+### Squash merge and deleting local branches
+
+With **Squash commits** on, GitLab combines a branch's commits into **one new commit** on `main`. The original commits are not on `main`, so Git cannot tell the local branch was merged:
+
+```powershell
+git branch -d feature/PFP-001-project-docs
+# error: the branch is not fully merged
+```
+
+First confirm the content really is on `main`, then force-delete:
+
+```powershell
+git switch main
+git pull
+git diff --stat origin/main feature/PFP-001-project-docs -- docs   # empty output = identical
+git branch -D feature/PFP-001-project-docs
+```
+
+`git fetch --prune` also removes references to branches GitLab already deleted.
+
+### Write a useful merge request description
+
+GitLab pre-fills the description from the last commit message. Replace it with a short summary reviewers can act on:
+
+```markdown
+## What
+One-sentence summary.
+
+## Changes
+- file or area: what changed
+
+## Testing
+How it was verified (pipeline link, local test, screenshot).
+```
+
+### Turn on "Pipelines must succeed"
+
+Once `.gitlab-ci.yml` is on `main`: **Settings → Merge requests → Merge checks → Pipelines must succeed → Save changes**. Leave *Skipped pipelines are considered successful* unchecked. From now on nothing reaches `main` unless the pipeline passes.
+
+**Why only now:** a branch that has no `.gitlab-ci.yml` never gets a pipeline, so its merge request could never be merged if this were turned on earlier.
+
+### Approvals
+
+On the free tier, required approvals are not enforced and you can approve your own merge request. In a real team, someone other than the author approves, and production changes need two approvers (segregation of duties).
+
+---
+
+## Next: Step 7, project structure and dependencies
+
+Folders for infrastructure, services, Helm, ML, local development, scripts and tests; `requirements.txt` and `requirements-dev.txt`; `pyproject.toml` for ruff and pytest; `.gitattributes` for consistent line endings.
