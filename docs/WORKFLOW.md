@@ -2,13 +2,13 @@
 
 How a change moves from a developer's laptop to production.
 
-## 0. Two repositories, two pipelines
+## 0. Three repositories, three pipelines
 
-| | A. Infrastructure: `cloudformation-infra` | B. Application: `payment-fraud-platform` (this repository) |
-|---|---|---|
-| Changes | CloudFormation templates and parameters | Application and data pipeline code, Dockerfiles, Helm chart |
-| Pipeline | Validate → merge request → approved deploy → CloudFormation creates or updates resources | Test → build → push image to ECR → deploy job updates the running service |
-| AWS permissions | Create and update infrastructure and IAM | Push images, update Lambda code and aliases, run Helm on EKS. Cannot create infrastructure |
+| | A. Infrastructure: `cloudformation-infra` | B. Backend: `payment-fraud-platform` (this repository) | C. Portal: `risk-analytics-portal` |
+|---|---|---|---|
+| Changes | CloudFormation templates and parameters | Backend code (simulator, scoring, investigation agent, ML), Dockerfiles | Streamlit portal, Dockerfile, Helm chart |
+| Pipeline | Validate → merge request → approved deploy → CloudFormation creates or updates resources | Test → build → push images to ECR → update Lambda functions | Test → build → push image to ECR → `helm upgrade` on EKS |
+| AWS permissions | Create and update infrastructure and IAM | Push its images, update its Lambda code and aliases. Cannot create infrastructure | Push its image, deploy to its EKS namespace. Cannot create infrastructure |
 
 **A. Infrastructure deployment**
 
@@ -19,15 +19,17 @@ How a change moves from a developer's laptop to production.
 5. An approved deployment pipeline authenticates to AWS with OIDC.
 6. AWS CloudFormation creates or updates the resources.
 
-**B. Application deployment** (the rest of this document)
+**B. Backend deployment** (the rest of this document)
 
-1. Developer changes application or data pipeline code.
+1. Developer changes backend or data pipeline code.
 2. GitLab CI tests and builds the code.
 3. CI pushes the container images to Amazon ECR.
-4. A deployment job updates the application on its target service (Lambda or EKS).
-5. The application uses the infrastructure and permissions configured by `cloudformation-infra`.
+4. A deployment job updates the Lambda functions.
+5. The backend uses the infrastructure and permissions configured by `cloudformation-infra`.
 
-The pipelines are independent. A template change does not rebuild the application image, and pushing an image to ECR does not update the application by itself: only the deployment job does. When a change needs new infrastructure, the `cloudformation-infra` merge request is merged first.
+**C. Portal deployment** follows the same steps in `risk-analytics-portal`, with `helm upgrade` on EKS as the deployment job.
+
+The pipelines are independent. A template change does not rebuild an application image, and pushing an image to ECR does not update an application by itself: only the deployment job does. When a change needs new infrastructure, the `cloudformation-infra` merge request is merged first. When a change alters the shape of the data, [DATA-CONTRACT.md](DATA-CONTRACT.md) is updated first and the backend and portal change in step.
 
 ## 1. Branching strategy
 
@@ -54,21 +56,20 @@ Both repositories use the same branching rules.
 6. `main` builds once and promotes automatically to dev and SIT.
 7. Pre-prod and prod are deployed by approval; prod only from a release tag.
 
-## 3. Application pipeline
+## 3. Backend pipeline
 
 ```mermaid
 flowchart TD
     A[Push to feature branch] --> B[Merge request]
     B --> C[Merge to main]
     C --> D[Validate<br/>lint · tests · SAST · secrets · deps]
-    D --> E[Build 3 images<br/>push to ECR as sha tag]
+    D --> E[Build 2 images<br/>push to ECR as sha tag]
     E --> F[Amazon Inspector scan]
     F --> G{EventBridge gate<br/>critical CVEs?}
     G -- yes --> H[Block deploy<br/>SNS alert]
     G -- no --> I[API destination<br/>triggers GitLab deploy pipeline]
     I --> J[Update Lambda code<br/>publish version · move live alias]
-    J --> K[helm upgrade --atomic --wait]
-    K --> L[Post-deploy verification]
+    J --> L[Post-deploy verification]
     L --> M[dev → SIT → pre-prod → prod]
 ```
 
@@ -77,13 +78,13 @@ flowchart TD
 | Stage | Jobs |
 |---|---|
 | `validate` | yamllint, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
-| `build` | `docker build` for `fraud-scoring`, `fraud-alert`, `fraud-analytics-ui`; container scanning; push to ECR with tag `sha-<commit>` |
-| `deploy` | Read resource names from SSM; `aws lambda update-function-code` + publish version + update `live` alias; `helm upgrade --install` for the UI |
+| `build` | `docker build` for `fraud-scoring` and `fraud-investigation-agent`; container scanning; push to ECR with tag `sha-<commit>` |
+| `deploy` | Read function names from SSM; `aws lambda update-function-code` + publish version + update `live` alias |
 | `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
 | `notify` | SNS email with result |
-| manual | `lambda-rollback`, `helm-rollback` |
+| manual | `lambda-rollback` |
 
-Infrastructure jobs (cfn-lint, cfn-guard, change sets, creating and removing MSK and EKS, drift detection, teardown) run in the `cloudformation-infra` pipeline.
+Infrastructure jobs (cfn-lint, cfn-guard, change sets, creating and removing MSK and EKS, drift detection, teardown) run in the `cloudformation-infra` pipeline. The portal image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
 ## 4. Security gate (EventBridge)
 
@@ -110,24 +111,26 @@ Images are built once on `main` and the **same image tag** is promoted through e
 
 Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
-## 7. Helm deployment
+## 7. Lambda deployment
 
 ```bash
-helm upgrade --install fraud-analytics-ui ./helm/fraud-analytics-ui \
-  --namespace fraud --create-namespace \
-  --set image.tag=$IMAGE_TAG \
-  -f helm/fraud-analytics-ui/values-$ENV.yaml \
-  --atomic --wait --timeout 5m --history-max 10
+FUNCTION=$(aws ssm get-parameter --name /pfp/$ENV/data/lambda/fraud-scoring --query Parameter.Value --output text)
+aws lambda update-function-code --function-name "$FUNCTION" --image-uri "$ECR_REPO:$IMAGE_TAG"
+aws lambda wait function-updated --function-name "$FUNCTION"
+VERSION=$(aws lambda publish-version --function-name "$FUNCTION" --query Version --output text)
+aws lambda update-alias --function-name "$FUNCTION" --name live --function-version "$VERSION"
 ```
 
-- `--wait` waits for pods to pass readiness probes.
-- `--atomic` rolls back automatically if the release fails.
-- Helm does not pull images itself: it updates the Deployment, and the EKS node pulls the image from ECR using its IAM role.
+- Event sources (MSK, DynamoDB Streams) invoke the `live` alias, so traffic moves only when the alias moves.
+- Rollback points the alias back to the previous version, which takes seconds.
+- The same steps deploy `fraud-investigation-agent`.
+
+The portal is deployed with Helm from the `risk-analytics-portal` repository (`helm upgrade --install ... --atomic --wait`).
 
 ## 8. GitLab settings
 
 - Protected branch `main` (merge: Maintainers, push: No one, force push off).
 - Protected tags `v*`.
 - Protected environments `preprod` and `prod`.
-- Separate OIDC IAM role per environment **and per repository**: the application role can push images and update services but cannot create infrastructure, and the dev role cannot change prod. The roles are defined in `cloudformation-infra` (`platform` product).
+- Separate OIDC IAM role per environment **and per repository**: each application role can push only its own images and update only its own services, none can create infrastructure, and a dev role cannot change prod. The roles are defined in `cloudformation-infra` (`platform` product).
 - CI/CD runs on a GitLab Runner on the developer machine (Docker executor) to avoid shared-runner minute limits.

@@ -1,0 +1,101 @@
+# Data Contract
+
+The backend (`payment-fraud-platform`) **writes** these records; the portal (`risk-analytics-portal`) and the Fraud Investigation Agent **read** them. The repositories share no code, so this document is the agreement between them.
+
+**Version:** 1.0
+
+## Rules for changing the contract
+
+| Change | Allowed? | How |
+|---|---|---|
+| Add an optional field | Yes, non-breaking | Update this document, then the backend; readers ignore unknown fields |
+| Rename or remove a field, change a type or meaning | Breaking | Bump the major version, update this document first, ship readers that accept both versions, then switch the writer |
+
+Every record carries `schema_version` so readers can tell versions apart.
+
+## Conventions
+
+- Timestamps: ISO 8601 in UTC, e.g. `2026-10-26T14:32:07Z`.
+- Money: `amount` as a decimal number with a separate ISO 4217 `currency` code.
+- Countries: ISO 3166-1 alpha-2 codes (`US`, `RO`).
+- Identifiers are opaque strings. All values are synthetic.
+- Text fields that originate from payments (for example `merchant`) are **untrusted input**: readers must display them as text and never interpret them as instructions or markup.
+
+## 1. Payment event (Kafka `payments.raw`)
+
+Produced by the simulator; key = `card_id`.
+
+| Field | Type | Example | Notes |
+|---|---|---|---|
+| `schema_version` | string | `"1.0"` | |
+| `payment_id` | string | `"p-7f3a9c"` | Unique |
+| `card_id` | string | `"card-1042"` | Kafka key |
+| `customer_id` | string | `"cust-1042"` | |
+| `amount` | number | `1899.00` | |
+| `currency` | string | `"USD"` | |
+| `merchant` | string | `"QuickElectronics"` | Untrusted text |
+| `merchant_category` | string | `"electronics"` | |
+| `country` | string | `"RO"` | |
+| `device_id` | string | `"dev-9x81"` | |
+| `channel` | string | `"online"` | `online` or `in_store` |
+| `timestamp` | string | `"2026-10-26T14:32:07Z"` | |
+
+## 2. Decision (DynamoDB `decisions`, S3/Athena `decisions`, Kafka `payments.decisions`)
+
+Written by the Scoring Lambda for every payment. DynamoDB keys: partition `payment_id`; a global secondary index on `card_id` + `decided_at` supports per-card lookups.
+
+| Field | Type | Example | Notes |
+|---|---|---|---|
+| `schema_version` | string | `"1.0"` | |
+| all payment event fields | | | Copied from the event |
+| `decision` | string | `"BLOCK"` | `APPROVE`, `REVIEW` or `BLOCK` |
+| `risk_score` | number | `0.96` | 0.0 to 1.0 |
+| `model_score` | number | `0.94` | XGBoost fraud probability |
+| `rules_fired` | list of objects | `[{"rule": "amount_spike", "detail": "30x average"}]` | Empty list if none |
+| `model_version` | string | `"xgb-2026-10-20"` | |
+| `rules_version` | string | `"1.0"` | |
+| `decided_at` | string | `"2026-10-26T14:32:07.084Z"` | |
+| `latency_ms` | number | `84` | Kafka timestamp to decision |
+| `investigation_status` | string | `"PENDING"` | `NOT_REQUIRED` for `APPROVE`; otherwise `PENDING`, `COMPLETED`, `SKIPPED_CAP` or `FAILED` |
+
+S3 layout: `s3://<data-lake>/decisions/dt=YYYY-MM-DD/` (partitioned by date for Athena).
+
+## 3. Customer profile (DynamoDB `profiles`)
+
+Written by the Scoring Lambda; partition key `card_id`.
+
+| Field | Type | Example |
+|---|---|---|
+| `schema_version` | string | `"1.0"` |
+| `card_id` | string | `"card-1042"` |
+| `home_country` | string | `"US"` |
+| `avg_amount` | number | `62.40` |
+| `known_devices` | list of strings | `["dev-a1", "dev-b7"]` |
+| `last_country` | string | `"US"` |
+| `last_payment_at` | string | `"2026-10-26T14:28:51Z"` |
+| `recent_payment_times` | list of strings | last 10 timestamps |
+
+## 4. Investigation (DynamoDB `investigations`)
+
+Written by the Fraud Investigation Agent; partition key `payment_id`.
+
+| Field | Type | Example | Notes |
+|---|---|---|---|
+| `schema_version` | string | `"1.0"` | |
+| `payment_id` | string | `"p-7f3a9c"` | Links to the decision |
+| `card_id` | string | `"card-1042"` | |
+| `verdict` | string | `"LIKELY_FRAUD"` | `LIKELY_FRAUD`, `LIKELY_LEGIT` or `NEEDS_MORE_INFO` |
+| `confidence` | string | `"high"` | `low`, `medium` or `high` |
+| `summary` | string | `"Purchase from Romania 4 minutes after a US purchase..."` | Plain-language explanation |
+| `evidence` | list of objects | `[{"finding": "device used on 5 cards today", "source": "find_linked_entities"}]` | Each finding cites the tool it came from |
+| `recommended_actions` | list of strings | `["keep card blocked", "contact customer"]` | Recommendations only; the agent takes no action |
+| `tools_used` | list of objects | `[{"tool": "get_customer_profile", "args": {...}, "at": "..."}]` | Audit trail |
+| `model_id` | string | Bedrock model identifier | |
+| `input_tokens`, `output_tokens` | number | `18450`, `1720` | Cost tracking |
+| `started_at`, `completed_at` | string | timestamps | |
+| `analyst_decision` | string | `"CONFIRMED_FRAUD"` | Written by the portal: `CONFIRMED_FRAUD`, `FALSE_POSITIVE` or empty until reviewed |
+| `analyst_id` | string | `"analyst-01"` | Written by the portal |
+| `analyst_notes` | string | free text | Written by the portal; untrusted text |
+| `reviewed_at` | string | timestamp | Written by the portal |
+
+The portal may write **only** the `analyst_*` and `reviewed_at` fields. Everything else is owned by the agent.
