@@ -14,10 +14,10 @@ How a change moves from a developer's laptop to production.
 
 1. Developer changes a product, for example `products/network/template.yaml`.
 2. Pushes a feature branch to GitLab.
-3. GitLab CI validates the template (cfn-lint, cfn-guard).
+3. GitLab CI validates the template (yamllint, cfn-lint, parameter files, secret detection; cfn-guard planned).
 4. A merge request is reviewed and merged.
-5. An approved deployment pipeline authenticates to AWS with OIDC.
-6. AWS CloudFormation creates or updates the resources.
+5. The pipeline authenticates to AWS with OIDC, creates a change set, prints the plan and stops if anything would be replaced or removed.
+6. AWS CloudFormation updates dev automatically; preprod and prod wait for a maintainer's approval. Environments are deleted with manual destroy jobs.
 
 **B. Backend deployment** (the rest of this document)
 
@@ -53,8 +53,8 @@ Both repositories use the same branching rules.
 3. Optionally run the manual `deploy:dev` job to try the change in dev.
 4. Open a merge request to `main`.
 5. Review, resolve all threads, merge.
-6. `main` builds once and promotes automatically to dev and SIT.
-7. Pre-prod and prod are deployed by approval; prod only from a release tag.
+6. `main` builds once and deploys automatically to dev.
+7. Preprod and prod are deployed by approval; prod only from a release tag.
 
 ## 3. Backend pipeline
 
@@ -70,7 +70,7 @@ flowchart TD
     G -- no --> I[API destination<br/>triggers GitLab deploy pipeline]
     I --> J[Update Lambda code<br/>publish version · move live alias]
     J --> L[Post-deploy verification]
-    L --> M[dev → SIT → pre-prod → prod]
+    L --> M[dev → preprod → prod]
 ```
 
 ### Stages
@@ -84,7 +84,7 @@ flowchart TD
 | `notify` | SNS email with result |
 | manual | `lambda-rollback` |
 
-Infrastructure jobs (cfn-lint, cfn-guard, change sets, creating and removing MSK and EKS, drift detection, teardown) run in the `cloudformation-infra` pipeline. The portal image build and Helm deployment run in the `risk-analytics-portal` pipeline.
+Infrastructure jobs (cfn-lint, change sets, creating and removing MSK and EKS, destroy jobs, drift detection) run in the `cloudformation-infra` pipeline. The portal image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
 ## 4. Security gate (EventBridge)
 
@@ -98,15 +98,14 @@ Result: nothing reaches EKS or Lambda without passing a vulnerability scan.
 
 ## 5. Build once, deploy many
 
-Images are built once on `main` and the **same image tag** is promoted through every environment. Nothing is rebuilt between SIT and prod, so what was tested is exactly what is released. Feature-branch images never reach pre-prod or prod.
+Images are built once on `main` and the **same image tag** is promoted through every environment. Nothing is rebuilt between dev and prod, so what was tested is exactly what is released. Feature-branch images never reach preprod or prod.
 
 ## 6. Environment promotion
 
 | Environment | Trigger | Verification |
 |---|---|---|
 | dev | Automatic on merge to `main` | Health checks + smoke test |
-| SIT | Automatic after dev passes | Integration tests |
-| pre-prod | Manual approval | Load test, security checks, 10-minute bake |
+| preprod | Manual approval, after dev | Integration tests, load test, security checks, 10-minute bake |
 | prod | Release tag `v*` + manual approval | Smoke test, 10-minute bake, monitoring |
 
 Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
@@ -131,6 +130,7 @@ The portal is deployed with Helm from the `risk-analytics-portal` repository (`h
 
 - Protected branch `main` (merge: Maintainers, push: No one, force push off).
 - Protected tags `v*`.
-- Protected environments `preprod` and `prod`.
+- Approval for `preprod` and `prod`: manual jobs on the protected `main` branch, which only maintainers can run (GitLab Free). Protected environments with required approvers are the GitLab Premium equivalent.
+- Pipeline variables allowed for Maintainers only (needed for `CONFIRM_DESTROY` and `ALLOW_DESTRUCTIVE_CHANGES`).
 - Separate OIDC IAM role per environment **and per repository**: each application role can push only its own images and update only its own services, none can create infrastructure, and a dev role cannot change prod. The roles are defined in `cloudformation-infra` (`platform` product).
 - CI/CD runs on a GitLab Runner on the developer machine (Docker executor) to avoid shared-runner minute limits.

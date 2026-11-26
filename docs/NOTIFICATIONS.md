@@ -15,10 +15,10 @@ GitLab pipeline (Helm, verification, approvals) ───┘
 | Event | Source | Example subject |
 |---|---|---|
 | Security gate blocked | EventBridge (Inspector) | `BLOCKED: sha-abc123 has 2 critical CVEs` |
-| CloudFormation result | EventBridge (stack status change) | `pfp-dev UPDATE_COMPLETE` / `UPDATE_ROLLBACK_COMPLETE` |
-| Helm result | GitLab pipeline | `fraud-analytics-ui revision 7 deployed to dev` |
+| CloudFormation result | EventBridge (stack status change) | `pfp-dev-network UPDATE_COMPLETE` / `UPDATE_ROLLBACK_COMPLETE` |
+| Helm result | GitLab pipeline | `risk-analytics-portal revision 7 deployed to dev` |
 | Verification result | GitLab pipeline | `VERIFIED: application working as expected` |
-| Approval needed | GitLab pipeline | `sha-abc123 waiting for pre-prod approval` |
+| Approval needed | GitLab pipeline | `sha-abc123 waiting for preprod approval` |
 
 Fraud alerts for analysts use a separate topic, `pfp-{env}-fraud-alerts`.
 
@@ -36,7 +36,7 @@ deploy → verify:health → verify:e2e → verify:bake → notify
 |---|---|---|
 | MSK | Cluster state, topics | `ACTIVE`, all three topics exist |
 | Scoring Lambda | Function state, MSK trigger | `Active`, trigger `Enabled` |
-| Alert Lambda | Function state, stream trigger | `Active`, trigger `Enabled` |
+| Investigation Agent Lambda | Function state, DynamoDB Streams trigger | `Active`, trigger `Enabled` |
 | DynamoDB | Table status | `ACTIVE` |
 | Streamlit on EKS | Pods, `/healthz` | All pods ready, HTTP 200 |
 | Bedrock | Test prompt | Valid response |
@@ -47,14 +47,14 @@ deploy → verify:health → verify:e2e → verify:bake → notify
 | Synthetic payment | Expected | Also checks |
 |---|---|---|
 | $25 grocery purchase | `APPROVE` | Decision stored in DynamoDB |
-| 6 payments in 2 minutes from 2 countries | `BLOCK` | Fraud alert sent, Bedrock case summary stored |
+| 6 payments in 2 minutes from 2 countries | `BLOCK` | Investigation report stored, analyst email sent |
 | Unusual $2,000 electronics purchase | `REVIEW` | Rules fired are recorded |
 
 End-to-end latency (Kafka to decision) is measured and reported.
 
 ### Bake period
 
-Normal synthetic traffic runs while CloudWatch metrics are checked (10 minutes in pre-prod/prod, 2 minutes in dev/SIT):
+Normal synthetic traffic runs while CloudWatch metrics are checked (10 minutes in preprod and prod, 2 minutes in dev):
 
 | Metric | Threshold |
 |---|---|
@@ -99,7 +99,7 @@ Pipeline:         <link>
 
 ```
 ❌ VERIFICATION FAILED — preprod
-Failed check:  End-to-end test BLOCK: no fraud alert within 60s
+Failed check:  End-to-end test BLOCK: no investigation report within 60s
 Action taken:  Rolled back automatically
   • Helm:   revision 8 → 7
   • Lambda: sha-abc123 → sha-9f8e7d
