@@ -47,7 +47,7 @@ flowchart LR
 | `payments.decisions` | `card_id` | Scoring results for downstream consumers |
 | `payments.dlq` | `card_id` | Records that failed processing after retries |
 
-- MSK Provisioned, 2 × `kafka.t3.small` brokers across 2 AZs (dev/SIT); 3 × `kafka.m5.large` defined for pre-prod/prod.
+- MSK Provisioned, 2 × `kafka.t3.small` brokers across 2 AZs (dev); 3 × `kafka.m5.large` defined for preprod and prod.
 - IAM access control and TLS in transit; encryption at rest with a customer-managed KMS key.
 
 ## 4. Fraud scoring
@@ -119,9 +119,11 @@ Structured JSON: `verdict` (`LIKELY_FRAUD` / `LIKELY_LEGIT` / `NEEDS_MORE_INFO`)
 
 ## 7. Network and cost-aware design
 
-- MSK and the Scoring Lambda run in **private subnets** (the Lambda must be in the VPC to reach MSK).
-- The Scoring Lambda only talks to DynamoDB and S3, both through **free gateway endpoints**, so no NAT gateway or paid interface endpoints are needed.
-- The Investigation Agent runs **outside the VPC** and reaches Bedrock, Athena, DynamoDB and SNS directly. It is triggered by DynamoDB Streams, which decouples investigation from scoring.
+- **No NAT gateway, no internet from private subnets.** Private resources reach AWS services only through VPC endpoints.
+- MSK and the Scoring Lambda run in **private subnets** (the Lambda must be in the VPC to reach MSK). The Lambda reaches DynamoDB and S3 through **free gateway endpoints**. The MSK trigger (event source mapping) runs in the VPC and needs the `lambda` and `sts` **interface endpoints**.
+- The **EKS worker node runs in a private subnet**. It pulls images only from ECR and joins the cluster through interface endpoints: `ecr.api`, `ecr.dkr`, `ec2`, `eks`, `eks-auth`, `sts`, `logs`, plus the S3 gateway endpoint for image layers. The portal also uses `athena`, `glue` and `bedrock-runtime` endpoints.
+- Interface endpoints cost about $0.01 per hour each per Availability Zone, so they are created only while MSK and EKS run (one AZ in dev, two in preprod and prod).
+- The Investigation Agent runs **outside the VPC** and reaches Bedrock, Athena, DynamoDB and SNS directly, so it needs no endpoints. It is protected by its read-only IAM role and is triggered by DynamoDB Streams, which decouples investigation from scoring.
 - The portal is reached with `kubectl port-forward` for demos, avoiding a load balancer.
 
 ## 8. Security
@@ -148,14 +150,14 @@ The repositories share no code. The backend and the portal agree on the shape of
 
 | Product | Resources for this platform |
 |---|---|
-| `network` | VPC, private and public subnets, routing, S3 and DynamoDB gateway endpoints |
+| `network` | VPC, private and public subnets, routing, S3 and DynamoDB gateway endpoints, optional interface endpoints (no NAT gateway) |
 | `platform` | KMS keys, IAM roles (scoring, agent, portal pod, one GitLab OIDC deploy role per repository), security groups, SSM parameters, Bedrock Guardrail |
 | `data` | S3 data lake, Glue catalog, Athena workgroup, DynamoDB tables (`decisions`, `profiles`, `investigations`), the Scoring and Agent Lambda functions with their MSK and DynamoDB Streams triggers |
 | `observability` | SNS topics, EventBridge rules (including the security gate), CloudWatch alarms and dashboards, budget alerts |
 | `streaming` | Amazon MSK cluster |
 | `containers` | Amazon EKS cluster and node group, ECR repositories |
 
-Each product has a reusable `template.yaml` and per-environment parameters, so the same template is deployed to dev, sit, preprod and prod.
+Each product has a reusable `template.yaml` and per-environment parameters, so the same template is deployed to dev, preprod and prod as a separate stack per product (`pfp-<env>-<product>`).
 
 ### What this repository's pipeline does
 
@@ -210,7 +212,7 @@ This project keeps costs low. In a real bank the following would change, and the
 |---|---|
 | Near-real-time monitoring after the payment | Inline authorization scoring as well (synchronous API, < 100 ms) |
 | One AWS account, environments separated by naming | Separate AWS account per environment (AWS Organizations / Control Tower) |
-| Public subnet for the EKS node, `port-forward` access | Private EKS endpoint, private nodes, internal load balancer, egress firewall |
+| Private EKS node, public EKS API endpoint, `port-forward` access | Private EKS API endpoint, internal load balancer, egress firewall for any approved internet access |
 | Manual approval jobs in GitLab | Change ticket and CAB approval (e.g. ServiceNow), change windows |
 | Single region | Multi-region disaster recovery with documented RTO/RPO |
 | GitLab built-in scanners + Inspector | Enterprise tools (e.g. Wiz, Prisma Cloud, Checkmarx) |
