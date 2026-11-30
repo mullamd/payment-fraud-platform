@@ -4,32 +4,32 @@ How a change moves from a developer's laptop to production.
 
 ## 0. Three repositories, three pipelines
 
-| | A. Infrastructure: `cloudformation-infra` | B. Backend: `payment-fraud-platform` (this repository) | C. Portal: `risk-analytics-portal` |
+Each team owns its own infrastructure and deploys it with its own pipeline. All three pipelines include the same shared CI templates from `cloudformation-infra/ci/` (pinned to a version such as `ci-v1`), so every repository plans, checks, approves and destroys CloudFormation stacks the same way.
+
+| | A. Platform: `cloudformation-infra` | B. Backend: `payment-fraud-platform` (this repository) | C. Portal: `risk-analytics-portal` |
 |---|---|---|---|
-| Changes | CloudFormation templates and parameters | Backend code (simulator, scoring, investigation agent, ML), Dockerfiles | Streamlit portal, Dockerfile, Helm chart |
-| Pipeline | Validate → merge request → approved deploy → CloudFormation creates or updates resources | Test → build → push images to ECR → update Lambda functions | Test → build → push image to ECR → `helm upgrade` on EKS |
-| AWS permissions | Create and update infrastructure and IAM | Push its images, update its Lambda code and aliases. Cannot create infrastructure | Push its image, deploy to its EKS namespace. Cannot create infrastructure |
+| Owns | Bootstrap (pipeline roles, permissions boundary), CI templates, network | `infra/`: KMS key, MSK, DynamoDB, S3, Athena, Lambdas, ECR, roles; backend code | `infra/`: KMS key, EKS, ECR, pod role; portal code and Helm chart |
+| Pipeline | Validate → deploy shared stacks (network) → approvals | Validate → **infra** (its own stacks) → build → push images to ECR → update Lambda functions → verify | Validate → **infra** (its own stacks, EKS) → build → push image to ECR → `helm upgrade` → verify |
+| AWS permissions | Shared stacks only; the bootstrap is applied by an administrator | Its own `pfp-*-fraud-*` stacks; may create roles only with the permissions boundary; push its images; update its Lambda functions | Its own `pfp-*-portal-*` stacks; roles only with the boundary; push its image; deploy to its EKS namespace |
 
-**A. Infrastructure deployment**
+**A. Platform deployment**
 
-1. Developer changes a product, for example `products/network/template.yaml`.
-2. Pushes a feature branch to GitLab.
-3. GitLab CI validates the template (yamllint, cfn-lint, parameter files, secret detection; cfn-guard planned).
-4. A merge request is reviewed and merged.
-5. The pipeline authenticates to AWS with OIDC, creates a change set, prints the plan and stops if anything would be replaced or removed.
-6. AWS CloudFormation updates dev automatically; preprod and prod wait for a maintainer's approval. Environments are deleted with manual destroy jobs.
+1. A change to the bootstrap, the CI templates or the network goes through a merge request in `cloudformation-infra`.
+2. The pipeline creates a change set, prints the plan and stops if anything would be replaced or removed, unless a maintainer approves.
+3. dev updates automatically; preprod and prod wait for approval. The bootstrap itself is applied by an administrator with a reviewed change set.
+4. A new version of the CI templates is tagged (`ci-v2`); application teams upgrade when ready.
 
 **B. Backend deployment** (the rest of this document)
 
-1. Developer changes backend or data pipeline code.
-2. GitLab CI tests and builds the code.
-3. CI pushes the container images to Amazon ECR.
-4. A deployment job updates the Lambda functions.
-5. The backend uses the infrastructure and permissions configured by `cloudformation-infra`.
+1. A developer changes backend code, its infrastructure in `infra/`, or both, in one merge request.
+2. GitLab CI validates templates and code (cfn-lint, ruff, pytest, scans).
+3. The `infra` stage deploys this repository's stacks with the shared templates (same plan, safety check and approvals as the platform).
+4. CI builds the images and pushes them to Amazon ECR.
+5. A deployment job updates the Lambda functions.
 
-**C. Portal deployment** follows the same steps in `risk-analytics-portal`, with `helm upgrade` on EKS as the deployment job.
+**C. Portal deployment** follows the same steps in `risk-analytics-portal`, with its EKS stack in `infra` and `helm upgrade` as the deployment job.
 
-The pipelines are independent. A template change does not rebuild an application image, and pushing an image to ECR does not update an application by itself: only the deployment job does. When a change needs new infrastructure, the `cloudformation-infra` merge request is merged first. When a change alters the shape of the data, [DATA-CONTRACT.md](DATA-CONTRACT.md) is updated first and the backend and portal change in step.
+The pipelines are independent: a change in one repository never rebuilds another. Names and IDs are shared through SSM Parameter Store. When a change alters the shape of the data, [DATA-CONTRACT.md](DATA-CONTRACT.md) is updated first and the backend and portal change in step. A change to the shared network or guardrails is merged in `cloudformation-infra` first.
 
 ## 1. Branching strategy
 
@@ -62,8 +62,9 @@ Both repositories use the same branching rules.
 flowchart TD
     A[Push to feature branch] --> B[Merge request]
     B --> C[Merge to main]
-    C --> D[Validate<br/>lint · tests · SAST · secrets · deps]
-    D --> E[Build 2 images<br/>push to ECR as sha tag]
+    C --> D[Validate<br/>cfn-lint · lint · tests · SAST · secrets · deps]
+    D --> IN[Infra stage<br/>own stacks via shared ci-v1 templates<br/>change set · safety check]
+    IN --> E[Build 2 images<br/>push to ECR as sha tag]
     E --> F[Amazon Inspector scan]
     F --> G{EventBridge gate<br/>critical CVEs?}
     G -- yes --> H[Block deploy<br/>SNS alert]
@@ -77,14 +78,15 @@ flowchart TD
 
 | Stage | Jobs |
 |---|---|
-| `validate` | yamllint, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
+| `validate` | yamllint, cfn-lint on `infra/`, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
+| `infra` | This repository's stacks (`fraud-base`, `fraud-streaming`, `fraud-data`) with the shared CI templates: change set, safety check, approvals for preprod and prod; manual destroy jobs |
 | `build` | `docker build` for `fraud-scoring` and `fraud-investigation-agent`; container scanning; push to ECR with tag `sha-<commit>` |
 | `deploy` | Read function names from SSM; `aws lambda update-function-code` + publish version + update `live` alias |
 | `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
 | `notify` | SNS email with result |
 | manual | `lambda-rollback` |
 
-Infrastructure jobs (cfn-lint, change sets, creating and removing MSK and EKS, destroy jobs, drift detection) run in the `cloudformation-infra` pipeline. The portal image build and Helm deployment run in the `risk-analytics-portal` pipeline.
+This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `infra` stage above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
 ## 4. Security gate (EventBridge)
 
@@ -132,5 +134,5 @@ The portal is deployed with Helm from the `risk-analytics-portal` repository (`h
 - Protected tags `v*`.
 - Approval for `preprod` and `prod`: manual jobs on the protected `main` branch, which only maintainers can run (GitLab Free). Protected environments with required approvers are the GitLab Premium equivalent.
 - Pipeline variables allowed for Maintainers only (needed for `CONFIRM_DESTROY` and `ALLOW_DESTRUCTIVE_CHANGES`).
-- Separate OIDC IAM role per environment **and per repository**: each application role can push only its own images and update only its own services, none can create infrastructure, and a dev role cannot change prod. The roles are defined in `cloudformation-infra` (`platform` product).
+- Separate OIDC deploy and execution roles **per repository**, defined in the `cloudformation-infra` bootstrap: each may change only its own stacks (`pfp-*-fraud-*` here), may create IAM roles only if they carry the permissions boundary, and cannot change its own permissions. Splitting them further per environment (a dev role that cannot touch prod) is the production next step.
 - CI/CD runs on a GitLab Runner on the developer machine (Docker executor) to avoid shared-runner minute limits.
