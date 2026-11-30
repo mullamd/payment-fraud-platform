@@ -56,8 +56,8 @@ Worst cases the controls below are designed to prevent:
 
 | Control | How |
 |---|---|
-| On-demand platform | MSK and EKS cannot be paused, so they are **deleted and recreated**: the `streaming` and `containers` stacks are created with their deploy jobs and removed with their destroy jobs. Data in DynamoDB, S3 and ECR lives in other stacks and is kept |
-| Nightly safety net (planned) | Scheduled GitLab pipeline runs the `streaming` and `containers` destroy jobs every night at 11 PM |
+| On-demand platform | MSK and EKS cannot be paused, so they are **deleted and recreated** by the teams that own them: the fraud team's `fraud-streaming` stack (MSK) and the portal team's EKS stack are created with their deploy jobs and removed with their destroy jobs. Data in DynamoDB, S3 and ECR lives in other stacks and is kept |
+| Nightly safety net (planned) | A scheduled pipeline in each application repository runs its on-demand destroy jobs (MSK, EKS) every night at 11 PM |
 | Budget alerts | AWS Budget at $25 with email alerts |
 | No NAT gateway | Private subnets have no internet route. S3 and DynamoDB use free gateway endpoints; other AWS services use interface endpoints only while a session runs. The Investigation Agent runs outside the VPC and calls Bedrock, Athena, DynamoDB and SNS directly, so it needs no endpoints |
 | No load balancer | Streamlit reached with `kubectl port-forward` |
@@ -69,14 +69,15 @@ Worst cases the controls below are designed to prevent:
 
 Run at the end of the project. Every stack is deleted through its pipeline destroy job, so the teardown is recorded like every deployment:
 
-1. `helm uninstall risk-analytics-portal` (from the portal pipeline)
-2. For each environment, run the destroy jobs in reverse order of creation: observability, data, streaming, containers, platform, network. dev and prod need `CONFIRM_DESTROY=<stack name>`; prod's destroy job turns off termination protection after the confirmation passes
-3. Empty and delete retained S3 buckets and DynamoDB tables (`DeletionPolicy: Retain`)
-4. Delete ECR images and repositories
-5. Schedule KMS key deletion (AWS waits 7–30 days)
-6. Delete CloudWatch log groups
-7. Delete the bootstrap stack `pfp-bootstrap-gitlab-oidc` by hand (it holds the pipeline's own roles, so it goes last)
-8. Remove the AWS Budget
-9. Check the Billing console a few days later to confirm $0
+1. Portal repository: `helm uninstall risk-analytics-portal`, then its destroy jobs (EKS, then its base stack)
+2. This repository: destroy jobs in reverse order of creation: `fraud-observability`, `fraud-data`, `fraud-streaming`, `fraud-base`
+3. `cloudformation-infra`: the `network` destroy job, last of the stacks because every other stack uses it. dev and prod need `CONFIRM_DESTROY=<stack name>`; prod's destroy job turns off termination protection after the confirmation passes
+4. Empty and delete retained S3 buckets and DynamoDB tables (`DeletionPolicy: Retain`)
+5. Delete ECR images and repositories
+6. Schedule KMS key deletion for both keys (AWS waits 7–30 days)
+7. Delete CloudWatch log groups
+8. Delete the bootstrap stack `pfp-bootstrap-gitlab-oidc` by hand (it holds every pipeline's roles, so it goes last)
+9. Remove the AWS Budget
+10. Check the Billing console a few days later to confirm $0
 
 Before teardown, save architecture diagrams, screenshots, measured metrics, and the demo video. The code stays in GitLab.

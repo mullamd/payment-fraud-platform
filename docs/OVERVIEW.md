@@ -11,44 +11,47 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 | Purpose | Portfolio project: event-driven fraud detection, AI investigation, banking-style delivery |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | AWS foundation: GitLab OIDC access, pipeline, network in dev |
-| Next | VPC endpoints, then the `platform` product (KMS, IAM roles, security groups) |
+| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with gateway endpoints and optional interface endpoints (tested) |
+| Next | Shared CI templates, pipeline roles and permissions boundary, then this repository's own infrastructure and the first scored payment (MVP) |
 
 ---
 
 ## 1. The whole project at a glance
 
-Three repositories, three pipelines, one AWS account. Each repository deploys only what it owns.
+Three repositories, three pipelines, one AWS account. The platform repository holds guardrails and what everyone shares; each application team owns its own infrastructure and code. **Rule:** a resource belongs to the team that uses it, and moves to the platform repository only when a second team needs it.
 
 ```mermaid
-flowchart LR
-  subgraph gitlab["GitLab"]
-    INFRA["cloudformation-infra<br/>all AWS resources<br/>and permissions"]
-    BACK["payment-fraud-platform<br/>simulator, scoring,<br/>investigation agent, ML"]
-    PORTAL["risk-analytics-portal<br/>Streamlit portal,<br/>Dockerfile, Helm chart"]
+flowchart TB
+  subgraph platform["cloudformation-infra: platform team"]
+    BOOT["Bootstrap<br/>OIDC, pipeline roles,<br/>permissions boundary"]
+    CIT["CI templates ci-v1<br/>used by all 3 repos"]
+    NET["Network<br/>VPC, subnets, endpoints"]
   end
-  subgraph aws["AWS us-east-1"]
-    CFN["CloudFormation stacks<br/>network, platform, data,<br/>streaming, containers<br/>+ SSM outputs"]
-    LAMBDA["ECR image, then<br/>Lambda: scoring + agent"]
-    EKS["ECR image, then<br/>EKS: portal pod"]
+  subgraph fraud["payment-fraud-platform: fraud team (this repo)"]
+    FB["fraud-base<br/>KMS key, ECR, roles"]
+    FS["fraud-streaming<br/>MSK, on demand"]
+    FD["fraud-data<br/>DynamoDB, S3, Athena,<br/>scoring + agent Lambdas"]
   end
-  INFRA -- "change sets" --> CFN
-  BACK -- "push image,<br/>update function" --> LAMBDA
-  PORTAL -- "push image,<br/>helm upgrade" --> EKS
+  subgraph portal["risk-analytics-portal: portal team"]
+    PB["KMS key, ECR,<br/>pod role (reads fraud data)"]
+    EKS["EKS + node group<br/>on demand"]
+  end
+  platform --> fraud
+  platform --> portal
 
   classDef built fill:#d5ecea,stroke:#0d7a73,color:#16232a
   classDef planned fill:#ffffff,stroke:#8a9aa1,stroke-dasharray:5 4,color:#4a5d66
-  class INFRA,CFN built
-  class BACK,PORTAL,LAMBDA,EKS planned
+  class BOOT,NET built
+  class CIT,FB,FS,FD,PB,EKS planned
 ```
 
-Green: built. Dashed: designed, not built yet. The infrastructure stacks publish names and IDs to SSM Parameter Store; the other two pipelines read them instead of hard-coding anything.
+Green: built. Dashed: designed, not built yet. Every stack publishes names and IDs to SSM Parameter Store; pipelines and services read them instead of hard-coding anything.
 
-| Repository | Contains | Never contains |
+| Repository | Owns | Uses from the platform repository |
 |---|---|---|
-| `cloudformation-infra` | CloudFormation for every AWS resource and permission | Application code |
-| `payment-fraud-platform` (this one) | Backend code, tests, Dockerfiles | CloudFormation, UI code, Helm |
-| `risk-analytics-portal` | Streamlit portal, Dockerfile, Helm chart | CloudFormation, backend code |
+| `cloudformation-infra` | Bootstrap (pipeline roles, permissions boundary), CI templates, network | — |
+| `payment-fraud-platform` (this one) | `infra/`: KMS key, MSK, DynamoDB, S3, Athena, Lambdas, ECR, roles; backend code, tests, Dockerfiles | Network, its pipeline roles, the boundary, CI templates |
+| `risk-analytics-portal` | `infra/`: KMS key, EKS, ECR, pod role; Streamlit portal, Dockerfile, Helm chart | Network, its pipeline roles, the boundary, CI templates |
 
 ---
 
@@ -115,19 +118,19 @@ Every decision stores the rules that fired, the model score and the model versio
 ```mermaid
 flowchart TB
   subgraph infra["cloudformation-infra pipeline"]
-    I1["validate templates"] --> I2["change set, plan,<br/>safety check"] --> I3["deploy dev, then<br/>preprod and prod<br/>with approval"]
+    I1["validate templates"] --> I2["shared stacks<br/>network"]
   end
   subgraph back["payment-fraud-platform pipeline"]
-    B1["lint, unit tests,<br/>security scans"] --> B2["build image,<br/>push to ECR"] --> B3["update Lambda,<br/>move live alias"]
+    B1["lint, tests,<br/>cfn-lint, scans"] --> B0["infra: own stacks<br/>key, MSK, data"] --> B2["build images,<br/>push to ECR"] --> B3["update Lambdas,<br/>move live alias"]
   end
   subgraph ui["risk-analytics-portal pipeline"]
-    U1["lint, tests,<br/>Helm lint"] --> U2["build image,<br/>push to ECR"] --> U3["helm upgrade<br/>on EKS"]
+    U1["lint, tests,<br/>Helm lint"] --> U0["infra: own stacks<br/>key, EKS"] --> U2["build image,<br/>push to ECR"] --> U3["helm upgrade<br/>on EKS"]
   end
-  I3 -. "SSM: names and IDs" .-> B2
-  I3 -. "SSM: cluster name" .-> U3
+  I2 -. "SSM: subnets, endpoints" .-> B0
+  I2 -. "SSM: subnets, endpoints" .-> U0
 ```
 
-All three log in to AWS with GitLab OIDC: no stored AWS keys. Images are tagged with the commit SHA and promoted unchanged from dev to prod. See [WORKFLOW.md](WORKFLOW.md).
+All three log in to AWS with their own GitLab OIDC role (no stored AWS keys), deploy only their own stacks with the same shared CI templates (change set, safety check, approvals), and can only create IAM roles that carry the permissions boundary. Images are tagged with the commit SHA and promoted unchanged from dev to prod. See [WORKFLOW.md](WORKFLOW.md).
 
 ---
 
@@ -152,10 +155,12 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | AWS access with GitLab OIDC (bootstrap) | Done |
 | Infrastructure pipeline: deploy, approval, destroy, safety checks | Done |
 | Network product (VPC, subnets, gateway endpoints) in dev | Done |
-| Interface VPC endpoints | Next |
-| Platform product: KMS, IAM roles, security groups | Planned |
-| Containers (ECR, EKS), streaming (MSK), data (DynamoDB, S3, Athena) | Planned |
-| Backend: simulator, scoring Lambda, investigation agent | Planned |
-| Risk analytics portal | Planned |
+| Interface VPC endpoints (off by default, tested) | Done |
+| Final architecture: platform repository + app-owned infrastructure | Done |
+| Shared CI templates (`ci-v1`) | Next |
+| Bootstrap: per-repository pipeline roles and permissions boundary | Planned |
+| This repository's `infra/`: KMS, MSK, data, Lambdas, roles | Planned |
+| Backend: simulator, scoring Lambda (first scored payment = MVP), investigation agent | Planned |
+| Portal `infra/` (EKS) and risk analytics portal | Planned |
 
 Step-by-step infrastructure progress: [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#progress).

@@ -1,6 +1,6 @@
 # Environments
 
-Three environments, built from the same CloudFormation templates in [`cloudformation-infra`](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra). Only the parameter files change. Environments are **created when needed and deleted when idle**, both through the pipeline so every change is recorded.
+Three environments, each built from the same CloudFormation templates; only the parameter files change. Shared stacks come from [`cloudformation-infra`](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra); each application deploys its own stacks from its own `infra/` folder. Environments are **created when needed and deleted when idle**, both through the pipeline so every change is recorded.
 
 | Environment | Purpose | Users | Deploy | Delete |
 |---|---|---|---|---|
@@ -12,18 +12,20 @@ A separate SIT environment was used early on and removed: integration testing ha
 
 ## Stacks and parameters
 
-Each infrastructure **product** is its own stack per environment, named `pfp-<env>-<product>`:
+Each infrastructure **product** is its own stack per environment, named `pfp-<env>-<product>`, owned by the team that uses it:
 
-| Product | dev stack | Contents |
-|---|---|---|
-| network | `pfp-dev-network` | VPC, subnets, route tables, gateway and interface endpoints |
-| platform | `pfp-dev-platform` | KMS keys, IAM roles, security groups, Secrets Manager |
-| data | `pfp-dev-data` | DynamoDB tables, S3 data lake, Glue, Athena, Lambda functions |
-| streaming | `pfp-dev-streaming` | MSK cluster |
-| containers | `pfp-dev-containers` | ECR repositories, EKS cluster and node group |
-| observability | `pfp-dev-observability` | SNS topics, EventBridge rules, alarms, dashboards |
+| Owner | Product | dev stack | Contents | Lifetime |
+|---|---|---|---|---|
+| Platform (`cloudformation-infra`) | network | `pfp-dev-network` | VPC, subnets, route tables, gateway and interface endpoints | Always on |
+| Fraud (this repository, `infra/`) | fraud-base | `pfp-dev-fraud-base` | KMS key, ECR repositories, IAM roles, security groups, Bedrock Guardrail | Always on |
+| Fraud | fraud-streaming | `pfp-dev-fraud-streaming` | MSK cluster | On demand |
+| Fraud | fraud-data | `pfp-dev-fraud-data` | DynamoDB tables, S3 data lake, Glue, Athena, scoring and agent Lambdas | Always on |
+| Fraud | fraud-observability (after the MVP) | `pfp-dev-fraud-observability` | SNS topics, EventBridge rules, alarms, dashboard | Always on |
+| Portal (`risk-analytics-portal`, `infra/`) | portal stacks | `pfp-dev-portal-…` | KMS key, ECR repository, pod role; EKS cluster and node group (on demand) | Mixed |
 
-Parameter files live in `cloudformation-infra/environments/<env>/<product>.json`, the only place environment values are kept. Stacks publish their outputs to SSM Parameter Store under `/pfp/<env>/<product>/...`.
+The bootstrap stack (`pfp-bootstrap-gitlab-oidc`: pipeline roles and the permissions boundary) is shared by every environment.
+
+Parameter files live next to their templates: `cloudformation-infra/environments/<env>/<product>.json` for shared products and `infra/environments/<env>/<product>.json` in each application repository. They are the only place environment values are kept. Stacks publish their outputs to SSM Parameter Store under `/pfp/<env>/<product>/...`.
 
 | Environment | VPC range |
 |---|---|

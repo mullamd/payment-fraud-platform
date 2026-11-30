@@ -36,7 +36,7 @@ flowchart LR
 | Fraud Investigation Agent | AWS Lambda + Amazon Bedrock (Claude, tool use) + Bedrock Guardrails | Investigates `REVIEW` / `BLOCK` cases with read-only tools, writes an evidence-based report, notifies analysts |
 | Analyst portal | `risk-analytics-portal` repository: Streamlit on Amazon EKS | Live feed, dashboards, agent reports, analyst decisions, "Ask AI" |
 | Image registry | Amazon ECR + Amazon Inspector | Stores container images; vulnerability scanning |
-| Infrastructure | `cloudformation-infra` repository: AWS CloudFormation | All AWS resources and permissions as code |
+| Infrastructure | AWS CloudFormation: shared foundation in `cloudformation-infra`, app infrastructure in each app repository's `infra/` | All AWS resources and permissions as code, owned by the team that uses them |
 | CI/CD | GitLab CI/CD with OIDC, one pipeline per repository | Each repository tests, builds and deploys only what it owns |
 
 ## 3. Kafka design
@@ -102,7 +102,7 @@ Structured JSON: `verdict` (`LIKELY_FRAUD` / `LIKELY_LEGIT` / `NEEDS_MORE_INFO`)
 
 | Control | Purpose |
 |---|---|
-| Read-only IAM role (defined in `cloudformation-infra`) | The agent cannot block cards, move money, contact customers, or change rules, even if the model were manipulated |
+| Read-only IAM role (defined in this repository's `infra/`, inside the permissions boundary) | The agent cannot block cards, move money, contact customers, or change rules, even if the model were manipulated |
 | Payment fields treated as untrusted data | Defends against prompt injection hidden in fields such as merchant names |
 | Bedrock Guardrails, max 8 tool calls, token cap, timeout | Keeps the agent on task and bounded |
 | Every prompt, tool call, result and verdict logged | Complete audit trail |
@@ -134,73 +134,80 @@ Structured JSON: `verdict` (`LIKELY_FRAUD` / `LIKELY_LEGIT` / `NEEDS_MORE_INFO`)
 - Images scanned by Amazon Inspector; deployments are blocked on critical vulnerabilities (see [WORKFLOW.md](WORKFLOW.md)).
 - Synthetic data only.
 
-## 9. Three repositories
+## 9. Three repositories and who owns what
 
-Infrastructure, backend and user interface are kept in **separate repositories with separate pipelines**, the way platform, application and analytics teams split responsibility in a bank.
+Infrastructure, backend and user interface live in **separate repositories with separate pipelines**, the way platform, application and analytics teams split responsibility in a bank. Each application team **owns its own infrastructure**; the platform repository owns only guardrails and what everyone shares.
 
-| Repository | Contains | Never contains |
+**Ownership rule:** a resource belongs to the team that uses it. It moves to the platform repository only when two or more teams need it. Guardrails (pipeline roles, the permissions boundary) always stay with the platform team.
+
+| Repository | Owns | Uses from the platform repository |
 |---|---|---|
-| `cloudformation-infra` | CloudFormation for **every** AWS resource and permission | Application code |
-| `payment-fraud-platform` (this repository) | Backend code: simulator, scoring, investigation agent, ML; tests; Dockerfiles | CloudFormation, UI code, Helm |
-| `risk-analytics-portal` | Streamlit portal for all risk use cases, its Dockerfile and Helm chart | CloudFormation, backend code |
+| `cloudformation-infra` (platform team) | Bootstrap: GitLab OIDC provider, a deploy and execution role per repository, the permissions boundary. Shared CI templates (`ci/`, versioned `ci-v1`). Network: VPC, subnets, endpoints | — |
+| `payment-fraud-platform` (this repository, fraud team) | `infra/`: KMS key, MSK, DynamoDB, S3, Glue, Athena, scoring and agent Lambdas, ECR repositories, roles, security groups, Bedrock Guardrail, alarms. Backend code: simulator, scoring, investigation agent, ML; tests; Dockerfiles | Network, its pipeline roles, the boundary, CI templates |
+| `risk-analytics-portal` (portal team) | `infra/`: KMS key, EKS cluster and node group, ECR repository, portal pod role (read-only on fraud data). Streamlit portal, Dockerfile, Helm chart | Network, its pipeline roles, the boundary, CI templates |
 
-The repositories share no code. The backend and the portal agree on the shape of the data through [DATA-CONTRACT.md](DATA-CONTRACT.md).
+The repositories share no application code. The backend and the portal agree on the shape of the data through [DATA-CONTRACT.md](DATA-CONTRACT.md). EKS belongs to the portal because it is the only workload on Kubernetes; MSK belongs to this repository because only the fraud services use Kafka. Either would move to the platform repository if a second team needed it.
 
-### What `cloudformation-infra` creates
+### What this repository's `infra/` creates
 
-| Product | Resources for this platform |
-|---|---|
-| `network` | VPC, private and public subnets, routing, S3 and DynamoDB gateway endpoints, optional interface endpoints (no NAT gateway) |
-| `platform` | KMS keys, IAM roles (scoring, agent, portal pod, one GitLab OIDC deploy role per repository), security groups, SSM parameters, Bedrock Guardrail |
-| `data` | S3 data lake, Glue catalog, Athena workgroup, DynamoDB tables (`decisions`, `profiles`, `investigations`), the Scoring and Agent Lambda functions with their MSK and DynamoDB Streams triggers |
-| `observability` | SNS topics, EventBridge rules (including the security gate), CloudWatch alarms and dashboards, budget alerts |
-| `streaming` | Amazon MSK cluster |
-| `containers` | Amazon EKS cluster and node group, ECR repositories |
+Each stack is `pfp-<env>-<product>`, deployed with the shared CI templates (change set, safety check, approvals, destroy jobs).
 
-Each product has a reusable `template.yaml` and per-environment parameters, so the same template is deployed to dev, preprod and prod as a separate stack per product (`pfp-<env>-<product>`).
+| Product | Resources | Lifetime |
+|---|---|---|
+| `fraud-base` | KMS key, ECR repositories (`fraud-scoring`, `fraud-investigation-agent`), IAM roles for the scoring Lambda and the agent (inside the permissions boundary), security groups for the Lambda and MSK, Bedrock Guardrail | Always on (about $1 per month for the key) |
+| `fraud-streaming` | Amazon MSK cluster, encrypted with the fraud key, IAM authentication | On demand: created for a session, deleted afterwards |
+| `fraud-data` | DynamoDB tables (`decisions`, `profiles`, `investigations`), S3 data lake, Glue catalog, Athena workgroup, the scoring and agent Lambda functions with their MSK and DynamoDB Streams triggers | Always on (cents); stateful resources use `DeletionPolicy: Retain` |
+| `fraud-observability` (after the MVP) | SNS topics, EventBridge rules including the security gate, CloudWatch alarms and dashboard | Always on (cents) |
+
+The portal's read access is granted here: the fraud key policy and table permissions allow the portal pod role to decrypt and read.
 
 ### What this repository's pipeline does
 
-It never creates AWS resources. It tests and builds the backend, pushes its images to ECR, and updates the Lambda functions: `aws lambda update-function-code --image-uri <image>`, then publishes a version and moves the `live` alias.
+```
+validate ─► infra ─► build ─► scan ─► deploy ─► verify ─► notify
+            its own   2 images  Inspector  update Lambda code,
+            stacks    to ECR    + gate     publish version,
+            (ci-v1)                         move "live" alias
+```
 
-### The contract with `cloudformation-infra`
+It signs in with its own OIDC role, may change only `pfp-*-fraud-*` stacks, and may create IAM roles only if they carry the permissions boundary. Infrastructure and code that belong together change in one merge request.
 
-`cloudformation-infra` writes the values the other repositories need to **SSM Parameter Store**; their pipelines read them. No repository hard-codes another's resource names or IDs.
+### The SSM contract
 
-| Parameter (example for dev) | Written by product | Read by |
+Every stack writes the names and IDs others need to **SSM Parameter Store**; pipelines and services read them. No repository hard-codes another's resource names or IDs.
+
+| Parameter (example for dev) | Written by | Read by |
 |---|---|---|
-| `/pfp/dev/containers/ecr/fraud-scoring` | `containers` | backend build job |
-| `/pfp/dev/containers/ecr/fraud-investigation-agent` | `containers` | backend build job |
-| `/pfp/dev/data/lambda/fraud-scoring` | `data` | backend deploy job |
-| `/pfp/dev/data/lambda/fraud-investigation-agent` | `data` | backend deploy job |
-| `/pfp/dev/streaming/msk/bootstrap-brokers` | `streaming` | Lambda environment, simulator |
-| `/pfp/dev/data/dynamodb/decisions-table` | `data` | services at runtime |
-| `/pfp/dev/containers/eks/cluster-name` | `containers` | portal deploy job |
-| `/pfp/dev/containers/ecr/risk-analytics-portal` | `containers` | portal build job |
+| `/pfp/dev/network/private-subnet-ids`, `/pfp/dev/network/endpoint-security-group-id` | `cloudformation-infra` (`network`) | `fraud-base`, `fraud-streaming`, `fraud-data`, portal EKS |
+| `/pfp/dev/fraud-base/ecr/fraud-scoring`, `.../fraud-investigation-agent` | `fraud-base` | backend build job |
+| `/pfp/dev/fraud-base/kms/key-arn` | `fraud-base` | `fraud-streaming`, `fraud-data`, portal pod role grant |
+| `/pfp/dev/fraud-streaming/msk/bootstrap-brokers` | `fraud-streaming` | scoring Lambda, simulator |
+| `/pfp/dev/fraud-data/lambda/fraud-scoring`, `.../fraud-investigation-agent` | `fraud-data` | backend deploy job |
+| `/pfp/dev/fraud-data/dynamodb/decisions-table` | `fraud-data` | services at runtime, portal |
 
 ### First-time setup order
 
-A container-image Lambda can only be created when its image already exists, so the first deployment follows this order:
+A container-image Lambda can only be created when its image already exists:
 
-1. `cloudformation-infra`: `network`, `platform`, `containers` (ECR repositories and EKS exist).
-2. `payment-fraud-platform` and `risk-analytics-portal`: build and push the first images.
-3. `cloudformation-infra`: `data`, `streaming`, `observability` (Lambda functions are created from those images).
-4. From then on, releases are application-only: build, push, update the services.
-
-When a change needs new infrastructure (for example a new DynamoDB table), the `cloudformation-infra` merge request is merged first, then the application merge request that uses it.
+1. `cloudformation-infra`: bootstrap (including this repository's pipeline roles and the permissions boundary) and `network`.
+2. This repository: `fraud-base` (key, ECR, roles).
+3. This repository: build and push the first two images.
+4. This repository: `fraud-streaming` (MSK, on demand) and `fraud-data` (tables, Lambda functions created from those images).
+5. From then on, a release is usually code only: build, push, update the Lambda functions. When a change needs new infrastructure, both go in the same merge request: the `infra` stage runs before `deploy`.
 
 ### Infrastructure conventions
 
-- MSK and EKS are created and removed on demand to control cost (see [COST.md](COST.md)).
-- Stateful resources (S3, DynamoDB) use `DeletionPolicy: Retain`, with termination protection in preprod and prod.
+- MSK (`fraud-streaming`) and the portal's EKS cluster are created and removed on demand to control cost (see [COST.md](COST.md)).
+- Stateful resources (S3, DynamoDB) use `DeletionPolicy: Retain`; prod stacks get termination protection.
+- Never change `pfp-*` resources in the AWS console; change them through Git and the pipeline.
 
 ## 10. Container images
 
 | Image | Repository | Runs on | Resource created by | Updated by |
 |---|---|---|---|---|
-| `fraud-scoring` | `payment-fraud-platform` | AWS Lambda | `cloudformation-infra` (`data`) | `update-function-code` + alias |
-| `fraud-investigation-agent` | `payment-fraud-platform` | AWS Lambda | `cloudformation-infra` (`data`) | `update-function-code` + alias |
-| `risk-analytics-portal` | `risk-analytics-portal` | Amazon EKS | `cloudformation-infra` (`containers`) | `helm upgrade` |
+| `fraud-scoring` | `payment-fraud-platform` | AWS Lambda | `payment-fraud-platform/infra` (`fraud-data`) | `update-function-code` + alias |
+| `fraud-investigation-agent` | `payment-fraud-platform` | AWS Lambda | `payment-fraud-platform/infra` (`fraud-data`) | `update-function-code` + alias |
+| `risk-analytics-portal` | `risk-analytics-portal` | Amazon EKS | `risk-analytics-portal/infra` (EKS) | `helm upgrade` |
 
 Images are tagged with the commit SHA and never with `latest`.
 
