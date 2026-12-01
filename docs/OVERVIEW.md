@@ -11,8 +11,8 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 | Purpose | Portfolio project: event-driven fraud detection, AI investigation, banking-style delivery |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with gateway endpoints and optional interface endpoints (tested) |
-| Next | Shared CI templates, pipeline roles and permissions boundary, then this repository's own infrastructure and the first scored payment (MVP) |
+| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v1`), permissions boundary, and this team's own pipeline roles (`pfp-bootstrap-fraud`) |
+| Next | This repository's own infrastructure (`fraud-base`: KMS key, ECR, security groups, scoring role), then MSK, data and the first scored payment (MVP) |
 
 ---
 
@@ -41,8 +41,8 @@ flowchart TB
 
   classDef built fill:#d5ecea,stroke:#0d7a73,color:#16232a
   classDef planned fill:#ffffff,stroke:#8a9aa1,stroke-dasharray:5 4,color:#4a5d66
-  class BOOT,NET built
-  class CIT,FB,FS,FD,PB,EKS planned
+  class BOOT,CIT,NET built
+  class FB,FS,FD,PB,EKS planned
 ```
 
 Green: built. Dashed: designed, not built yet. Every stack publishes names and IDs to SSM Parameter Store; pipelines and services read them instead of hard-coding anything.
@@ -157,9 +157,10 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Network product (VPC, subnets, gateway endpoints) in dev | Done |
 | Interface VPC endpoints (off by default, tested) | Done |
 | Final architecture: platform repository + app-owned infrastructure | Done |
-| Shared CI templates (`ci-v1`) | Next |
-| Bootstrap: per-repository pipeline roles and permissions boundary | Planned |
-| This repository's `infra/`: KMS, MSK, data, Lambdas, roles | Planned |
+| Shared CI templates (`ci-v1`) | Done |
+| Bootstrap: permissions boundary and this repository's pipeline roles (CI/CD variables set) | Done |
+| This repository's `infra/`: `fraud-base` (KMS, ECR, security groups, scoring role) | Next |
+| This repository's `infra/`: `fraud-streaming` (MSK), `fraud-data` (tables, S3, Lambdas) | Planned |
 | Backend: simulator, scoring Lambda (first scored payment = MVP), investigation agent | Planned |
 | Portal `infra/` (EKS) and risk analytics portal | Planned |
 
