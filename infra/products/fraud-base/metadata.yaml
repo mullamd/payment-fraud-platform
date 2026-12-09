@@ -1,0 +1,36 @@
+name: fraud-base
+version: 1.0.0
+description: >-
+  The fraud team's foundation: KMS key for fraud data, ECR repository for the
+  scoring image, security groups for the scoring Lambda and MSK, and the scoring
+  Lambda's IAM role capped by the permissions boundary.
+owner: fraud-team
+template: template.yaml
+
+depends_on: [network (cloudformation-infra), pfp-bootstrap-fraud (permissions boundary, pipeline roles)]
+used_by: [fraud-streaming, fraud-data]
+
+parameters:
+  ProjectName: Project prefix (default pfp)
+  Environment: dev | preprod | prod
+  AppName: fraud (fixed; the pipeline roles only allow fraud names and App=fraud tags)
+  Owner: Owner tag value
+  VpcId: SSM path of the VPC ID, for example /pfp/dev/network/vpc-id
+  PermissionsBoundaryArn: SSM path of the boundary (default /pfp/shared/bootstrap/permissions-boundary-arn)
+
+ssm_parameters:
+  - /<ProjectName>/<Environment>/fraud-base/kms/key-arn
+  - /<ProjectName>/<Environment>/fraud-base/ecr/fraud-scoring
+  - /<ProjectName>/<Environment>/fraud-base/sg/scoring
+  - /<ProjectName>/<Environment>/fraud-base/sg/msk
+  - /<ProjectName>/<Environment>/fraud-base/iam/scoring-role-arn
+
+cost:
+  kms_key: "about $1 per month (deleted 7 days after the stack is destroyed)"
+  everything_else: "$0 (empty ECR repository, security groups, IAM role, SSM parameters)"
+
+stack_name: <ProjectName>-<Environment>-fraud-base
+
+environments:
+  supported: [dev, preprod, prod]
+  parameter_file: infra/environments/<Environment>/fraud-base.json
