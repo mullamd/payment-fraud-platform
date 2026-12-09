@@ -54,7 +54,7 @@ include:
   - template: Jobs/SAST.gitlab-ci.yml
   # Shared CloudFormation deploy/destroy templates from the platform team
   - project: cloud-engineering-lab1/cloudformation-infra
-    ref: ci-v1
+    ref: ci-v2                    # CAPABILITIES support (fraud-base creates a named IAM role)
     file: ci/cloudformation.yml
 
 # ---------------------------------------------------------------- validate
@@ -124,10 +124,11 @@ test:unit:
 # ------------------------------------------------- infrastructure (infra/)
 
 # fraud-base: KMS key, ECR repository, security groups, scoring role.
+# CAPABILITY_NAMED_IAM: the template creates a role with a fixed name (pfp-<env>-fraud-scoring-role).
 # Needs the network of the same environment (cloudformation-infra).
-deploy:fraud-base:dev: {extends: .deploy-dev, variables: {PRODUCT: fraud-base}}
-deploy:fraud-base:preprod: {extends: .deploy-preprod, variables: {PRODUCT: fraud-base}, needs: ["deploy:fraud-base:dev"]}
-deploy:fraud-base:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-base}, needs: ["deploy:fraud-base:preprod"]}
+deploy:fraud-base:dev: {extends: .deploy-dev, variables: {PRODUCT: fraud-base, CAPABILITIES: CAPABILITY_NAMED_IAM}}
+deploy:fraud-base:preprod: {extends: .deploy-preprod, variables: {PRODUCT: fraud-base, CAPABILITIES: CAPABILITY_NAMED_IAM}, needs: ["deploy:fraud-base:dev"]}
+deploy:fraud-base:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-base, CAPABILITIES: CAPABILITY_NAMED_IAM}, needs: ["deploy:fraud-base:preprod"]}
 destroy:fraud-base:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-base}}
 destroy:fraud-base:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-base}}
 destroy:fraud-base:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-base}}
