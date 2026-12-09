@@ -1,0 +1,5 @@
+[
+  {"ParameterKey": "Environment", "ParameterValue": "preprod"},
+  {"ParameterKey": "Owner", "ParameterValue": "md-mulla"},
+  {"ParameterKey": "VpcId", "ParameterValue": "/pfp/preprod/network/vpc-id"}
+]

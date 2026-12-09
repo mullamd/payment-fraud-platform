@@ -1,0 +1,310 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fraud-base: the fraud team's foundation. KMS key for fraud data, ECR repository
+  for the scoring image, security groups for the scoring Lambda and MSK, and the
+  scoring Lambda's IAM role (capped by the permissions boundary). Publishes IDs to
+  SSM under /<ProjectName>/<Environment>/fraud-base/ for the next fraud stacks.
+  Deployed by the payment-fraud-platform pipeline with its own execution role.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "Naming"}
+        Parameters: [ProjectName, Environment, AppName, Owner]
+      - Label: {default: "From the platform repository (SSM)"}
+        Parameters: [VpcId, PermissionsBoundaryArn]
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: pfp
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Project prefix for names and SSM paths.
+  Environment:
+    Type: String
+    AllowedValues: [dev, preprod, prod]
+    Description: Deployment environment.
+  AppName:
+    Type: String
+    Default: fraud
+    AllowedValues: [fraud]
+    Description: Application name; the pipeline roles only allow pfp-<env>-fraud-* names and App=fraud tags.
+  Owner:
+    Type: String
+    Description: Owner tag value.
+  VpcId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the VPC ID published by the network product.
+  PermissionsBoundaryArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /pfp/shared/bootstrap/permissions-boundary-arn
+    Description: SSM path of the permissions boundary every application role must carry.
+
+Resources:
+  # ------------------------------------------------------------------ KMS key
+  # Encrypts fraud data (MSK, DynamoDB, S3, logs in later stacks). Tagged
+  # App=fraud: the fraud execution role may only create and manage keys with it.
+  FraudKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "${ProjectName}-${Environment}-${AppName}: encrypts fraud data"
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministersThroughIam   # IAM policies (and the boundary) decide who uses it
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: "*"
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}-${Environment}-${AppName}-key"}
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  FraudKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/${ProjectName}-${Environment}-${AppName}"
+      TargetKeyId: !Ref FraudKey
+
+  # ------------------------------------------------------------------ ECR
+  # The scoring image must exist here before the scoring Lambda can be created.
+  ScoringRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectName}-${Environment}-${AppName}-scoring"
+      ImageTagMutability: IMMUTABLE     # a tag (commit SHA) always means the same image
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EmptyOnDelete: true               # lets the destroy job remove the repository
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "Keep the 20 newest images",
+            "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 20},
+            "action": {"type": "expire"}}]}
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaPullsFraudFunctionsOnly
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action:
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+            Condition:
+              ArnLike:
+                aws:sourceArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-${Environment}-${AppName}-*"
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # ---------------------------------------------------------- security groups
+  # Tagged App=fraud: the fraud execution role may only change groups with it.
+  ScoringSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # VpcId is an SSM parameter path, resolved to the real ID by CloudFormation
+    Properties:
+      GroupName: !Sub "${ProjectName}-${Environment}-${AppName}-scoring-sg"
+      GroupDescription: Scoring Lambda (private subnets)
+      VpcId: !Ref VpcId
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}-${Environment}-${AppName}-scoring-sg"}
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  MskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # VpcId is an SSM parameter path, resolved to the real ID by CloudFormation
+    Properties:
+      GroupName: !Sub "${ProjectName}-${Environment}-${AppName}-msk-sg"
+      GroupDescription: MSK brokers, Kafka with IAM authentication from the scoring Lambda only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 9098
+          ToPort: 9098
+          SourceSecurityGroupId: !Ref ScoringSecurityGroup
+          Description: Kafka (IAM auth, TLS) from the scoring Lambda
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}-${Environment}-${AppName}-msk-sg"}
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # --------------------------------------------------------- scoring Lambda role
+  # Created with the permissions boundary (required by the execution role).
+  # Its own policy is limited to this environment's fraud resources.
+  ScoringRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-${AppName}-scoring-role"
+      Description: Scoring Lambda - reads payments from MSK, writes decisions.
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: scoring
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Environment}-${AppName}-*"
+              - Sid: RunInPrivateSubnets
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                Resource: "*"
+              - Sid: ReadPaymentsFromKafka
+                Effect: Allow
+                Action:
+                  - kafka-cluster:Connect
+                  - kafka-cluster:DescribeCluster
+                  - kafka-cluster:DescribeClusterDynamicConfiguration
+                  - kafka-cluster:DescribeTopic
+                  - kafka-cluster:ReadData
+                  - kafka-cluster:WriteData
+                  - kafka-cluster:DescribeGroup
+                  - kafka-cluster:AlterGroup
+                  - kafka:DescribeClusterV2
+                  - kafka:GetBootstrapBrokers
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:cluster/${ProjectName}-${Environment}-${AppName}-*/*"
+                  - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:topic/${ProjectName}-${Environment}-${AppName}-*/*"
+                  - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:group/${ProjectName}-${Environment}-${AppName}-*/*"
+              - Sid: WriteDecisions
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-${Environment}-${AppName}-*"
+              - Sid: WriteDecisionHistory
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${ProjectName}-${Environment}-${AppName}-*/*"
+              - Sid: UseTheFraudKey
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:Encrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: !GetAtt FraudKey.Arn
+              - Sid: ReadConfiguration
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Environment}/*"
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # ------------------------------------------------------------- SSM outputs
+  KeyArnParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/kms/key-arn"
+      Type: String
+      Value: !GetAtt FraudKey.Arn
+      Description: Fraud KMS key ARN
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+  ScoringRepositoryUriParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/ecr/fraud-scoring"
+      Type: String
+      Value: !GetAtt ScoringRepository.RepositoryUri
+      Description: ECR repository URI for the scoring image
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+  ScoringSecurityGroupParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/sg/scoring"
+      Type: String
+      Value: !Ref ScoringSecurityGroup
+      Description: Security group of the scoring Lambda
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+  MskSecurityGroupParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/sg/msk"
+      Type: String
+      Value: !Ref MskSecurityGroup
+      Description: Security group of the MSK brokers
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+  ScoringRoleArnParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/iam/scoring-role-arn"
+      Type: String
+      Value: !GetAtt ScoringRole.Arn
+      Description: IAM role of the scoring Lambda
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+Outputs:
+  KeyArn:
+    Description: Fraud KMS key
+    Value: !GetAtt FraudKey.Arn
+  ScoringRepositoryUri:
+    Description: ECR repository for the scoring image
+    Value: !GetAtt ScoringRepository.RepositoryUri
+  ScoringSecurityGroupId:
+    Description: Security group of the scoring Lambda
+    Value: !Ref ScoringSecurityGroup
+  MskSecurityGroupId:
+    Description: Security group of the MSK brokers
+    Value: !Ref MskSecurityGroup
+  ScoringRoleArn:
+    Description: IAM role of the scoring Lambda
+    Value: !GetAtt ScoringRole.Arn
