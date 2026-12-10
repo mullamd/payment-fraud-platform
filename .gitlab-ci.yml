@@ -4,10 +4,12 @@
 #           request and on main.
 # deploy:   this repository's own infrastructure (infra/), using the platform team's
 #           shared templates (cloudformation-infra ci/cloudformation.yml, pinned to
-#           ci-v1). Signs in with this repository's own OIDC role; can only change
+#           ci-v2). Signs in with this repository's own OIDC role; can only change
 #           pfp-<env>-fraud-* stacks. dev automatic; preprod and prod need approval.
 # destroy:  manual; dev and prod need CONFIRM_DESTROY=<stack name>.
-# Later phases add: image build + ECR push, Lambda deploy, verification, notifications.
+# build:    the scoring Lambda image: built and smoke-tested on merge requests; on main
+#           also pushed to ECR (tag = commit SHA).
+# Later phases add: Lambda deploy, verification, notifications.
 # See docs/WORKFLOW.md for the full design.
 #
 # Required CI/CD variables (protected): AWS_ROLE_ARN, CFN_EXECUTION_ROLE_ARN,
@@ -120,6 +122,88 @@ test:unit:
     when: always
     reports:
       junit: report.xml
+
+# ------------------------------------------------------------------- build
+
+# Scoring Lambda container image (services/scoring/Dockerfile).
+# Merge requests: build and smoke-test only, no AWS access.
+# main: the same, then sign in with OIDC and push to ECR pfp-dev-fraud-scoring, tagged
+# with the commit SHA. Tags are immutable, so every image maps to exactly one commit;
+# if that commit's image already exists, the job skips instead of failing.
+.scoring-image:
+  stage: build
+  image: docker:27
+  services:
+    - name: docker:27-dind
+      alias: docker
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    IMAGE: scoring:$CI_COMMIT_SHORT_SHA
+    PUSH: "false"
+  cache: []
+  script:
+    - apk add --no-cache curl jq > /dev/null
+    - |
+      if [ "$PUSH" = "true" ]; then
+        apk add --no-cache aws-cli > /dev/null
+        # OIDC sign-in, the same way as the deploy jobs: no AWS keys stored in GitLab
+        echo "$GITLAB_OIDC_TOKEN" > /tmp/web-identity-token
+        export AWS_WEB_IDENTITY_TOKEN_FILE=/tmp/web-identity-token
+        export AWS_ROLE_SESSION_NAME="gitlab-${CI_PROJECT_NAME}-${CI_PIPELINE_ID}"
+        echo "Logged in to AWS as: $(aws sts get-caller-identity --query Arn --output text)"
+        REPO_URI=$(aws ssm get-parameter --name "/pfp/dev/fraud-base/ecr/fraud-scoring" \
+          --query Parameter.Value --output text)
+        if aws ecr describe-images --repository-name "${REPO_URI##*/}" \
+            --image-ids imageTag="$CI_COMMIT_SHA" > /dev/null 2>&1; then
+          echo "Image for commit $CI_COMMIT_SHA is already in ECR; nothing to do."
+          exit 0
+        fi
+      fi
+    - docker build -f services/scoring/Dockerfile -t "$IMAGE" .
+    # Smoke test: the Lambda base image includes the runtime interface emulator, so the
+    # container answers Lambda invocations locally. Send a sample MSK batch (3 payments
+    # and 1 broken record) and check the result before anything is pushed.
+    - docker run -d --name scoring -p 9000:8080 "$IMAGE"
+    - |
+      for i in $(seq 1 30); do
+        curl -sf -o /tmp/out.json -X POST -d @services/scoring/sample-event.json \
+          http://docker:9000/2015-03-31/functions/function/invocations && break
+        sleep 1
+      done
+      [ -s /tmp/out.json ] || { echo "No answer from the container"; docker logs scoring; exit 1; }
+      jq -c '.summary' /tmp/out.json
+      test "$(jq '.decisions | length' /tmp/out.json)" = "3"
+      test "$(jq '.rejected | length' /tmp/out.json)" = "1"
+      echo "Smoke test passed: 3 payments scored, 1 broken record rejected"
+    - docker rm -f scoring > /dev/null
+    - |
+      if [ "$PUSH" = "true" ]; then
+        aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO_URI%%/*}"
+        docker tag "$IMAGE" "$REPO_URI:$CI_COMMIT_SHA"
+        docker push "$REPO_URI:$CI_COMMIT_SHA"
+        echo "Pushed $REPO_URI:$CI_COMMIT_SHA (scanned on push)"
+      fi
+
+build:scoring-image:
+  extends: .scoring-image
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: &scoring-image-files
+        - src/**/*
+        - services/scoring/**/*
+        - .dockerignore
+
+build:scoring-image:dev:
+  extends: .scoring-image
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: https://gitlab.com
+  variables:
+    PUSH: "true"
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *scoring-image-files
 
 # ------------------------------------------------- infrastructure (infra/)
 

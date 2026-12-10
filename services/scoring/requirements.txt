@@ -1,0 +1,2 @@
+# Runtime packages for the scoring Lambda image only (boto3 is already in the Lambda base image).
+pydantic>=2.8,<3
