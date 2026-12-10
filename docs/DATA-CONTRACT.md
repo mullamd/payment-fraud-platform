@@ -50,9 +50,9 @@ Written by the Scoring Lambda for every payment. DynamoDB keys: partition `payme
 | all payment event fields | | | Copied from the event |
 | `decision` | string | `"BLOCK"` | `APPROVE`, `REVIEW` or `BLOCK` |
 | `risk_score` | number | `0.96` | 0.0 to 1.0 |
-| `model_score` | number | `0.94` | XGBoost fraud probability |
-| `rules_fired` | list of objects | `[{"rule": "amount_spike", "detail": "30x average"}]` | Empty list if none |
-| `model_version` | string | `"xgb-2026-10-20"` | |
+| `model_score` | number or null | `0.94` | XGBoost fraud probability; `null` while `model_version` is `"none"` (rules-only MVP) |
+| `rules_fired` | list of objects | `[{"rule": "amount_spike", "detail": "30x average", "weight": 0.55}]` | Empty list if none; `weight` is that rule's share of the risk score |
+| `model_version` | string | `"xgb-2026-10-20"` | `"none"` until the ML model is added |
 | `rules_version` | string | `"1.0"` | |
 | `decided_at` | string | `"2026-10-26T14:32:07.084Z"` | |
 | `latency_ms` | number | `84` | Kafka timestamp to decision |
