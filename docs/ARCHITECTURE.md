@@ -142,7 +142,7 @@ Infrastructure, backend and user interface live in **separate repositories with 
 
 | Repository | Owns | Uses from the platform repository |
 |---|---|---|
-| `cloudformation-infra` (platform team) | Bootstrap: GitLab OIDC provider, a deploy and execution role per repository, the permissions boundary. Shared CI templates (`ci/`, versioned `ci-v1`). Network: VPC, subnets, endpoints | — |
+| `cloudformation-infra` (platform team) | Bootstrap: GitLab OIDC provider, a deploy and execution role per repository, the permissions boundary. Shared CI templates (`ci/`, versioned tags, this repository pins `ci-v2`). Network: VPC, subnets, endpoints | — |
 | `payment-fraud-platform` (this repository, fraud team) | `infra/`: KMS key, MSK, DynamoDB, S3, Glue, Athena, scoring and agent Lambdas, ECR repositories, roles, security groups, Bedrock Guardrail, alarms. Backend code: simulator, scoring, investigation agent, ML; tests; Dockerfiles | Network, its pipeline roles, the boundary, CI templates |
 | `risk-analytics-portal` (portal team) | `infra/`: KMS key, EKS cluster and node group, ECR repository, portal pod role (read-only on fraud data). Streamlit portal, Dockerfile, Helm chart | Network, its pipeline roles, the boundary, CI templates |
 
@@ -154,7 +154,7 @@ Each stack is `pfp-<env>-<product>`, deployed with the shared CI templates (chan
 
 | Product | Resources | Lifetime |
 |---|---|---|
-| `fraud-base` | KMS key, ECR repositories (`fraud-scoring`, `fraud-investigation-agent`), IAM roles for the scoring Lambda and the agent (inside the permissions boundary), security groups for the Lambda and MSK, Bedrock Guardrail | Always on (about $1 per month for the key) |
+| `fraud-base` | **Deployed in dev (Step 14):** KMS key, ECR repository `fraud-scoring`, IAM role for the scoring Lambda (inside the permissions boundary), security groups for the Lambda and MSK (MSK accepts port 9098 only from the Lambda's group). **Added with the agent, after the MVP:** ECR repository `fraud-investigation-agent`, the agent's role, Bedrock Guardrail | Always on (about $1 per month for the key) |
 | `fraud-streaming` | Amazon MSK cluster, encrypted with the fraud key, IAM authentication | On demand: created for a session, deleted afterwards |
 | `fraud-data` | DynamoDB tables (`decisions`, `profiles`, `investigations`), S3 data lake, Glue catalog, Athena workgroup, the scoring and agent Lambda functions with their MSK and DynamoDB Streams triggers | Always on (cents); stateful resources use `DeletionPolicy: Retain` |
 | `fraud-observability` (after the MVP) | SNS topics, EventBridge rules including the security gate, CloudWatch alarms and dashboard | Always on (cents) |
@@ -167,10 +167,10 @@ The portal's read access is granted here: the fraud key policy and table permiss
 validate ─► infra ─► build ─► scan ─► deploy ─► verify ─► notify
             its own   2 images  Inspector  update Lambda code,
             stacks    to ECR    + gate     publish version,
-            (ci-v1)                         move "live" alias
+            (ci-v2)                         move "live" alias
 ```
 
-It signs in with its own OIDC role, may change only `pfp-*-fraud-*` stacks, and may create IAM roles only if they carry the permissions boundary. Infrastructure and code that belong together change in one merge request.
+It signs in with its own OIDC role, may change only `pfp-*-fraud-*` stacks, and may create IAM roles only if they carry the permissions boundary. Stacks that create named IAM roles (like `fraud-base`) set `CAPABILITIES: CAPABILITY_NAMED_IAM` on their deploy jobs, supported by the shared templates from `ci-v2`. Infrastructure and code that belong together change in one merge request.
 
 ### The SSM contract
 
@@ -179,7 +179,8 @@ Every stack writes the names and IDs others need to **SSM Parameter Store**; pip
 | Parameter (example for dev) | Written by | Read by |
 |---|---|---|
 | `/pfp/dev/network/private-subnet-ids`, `/pfp/dev/network/endpoint-security-group-id` | `cloudformation-infra` (`network`) | `fraud-base`, `fraud-streaming`, `fraud-data`, portal EKS |
-| `/pfp/dev/fraud-base/ecr/fraud-scoring`, `.../fraud-investigation-agent` | `fraud-base` | backend build job |
+| `/pfp/dev/fraud-base/ecr/fraud-scoring` (`.../fraud-investigation-agent` later) | `fraud-base` | backend build job |
+| `/pfp/dev/fraud-base/sg/scoring`, `.../sg/msk`, `.../iam/scoring-role-arn` | `fraud-base` | `fraud-streaming`, `fraud-data` |
 | `/pfp/dev/fraud-base/kms/key-arn` | `fraud-base` | `fraud-streaming`, `fraud-data`, portal pod role grant |
 | `/pfp/dev/fraud-streaming/msk/bootstrap-brokers` | `fraud-streaming` | scoring Lambda, simulator |
 | `/pfp/dev/fraud-data/lambda/fraud-scoring`, `.../fraud-investigation-agent` | `fraud-data` | backend deploy job |
