@@ -80,11 +80,35 @@ flowchart TD
 |---|---|
 | `validate` | yamllint, cfn-lint on `infra/`, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
 | `infra` | This repository's stacks (`fraud-base`, `fraud-streaming`, `fraud-data`) with the shared CI templates: change set, safety check, approvals for preprod and prod; manual destroy jobs |
-| `build` | `docker build` for `fraud-scoring` and `fraud-investigation-agent`; container scanning; push to ECR with tag `sha-<commit>` |
+| `build` | `docker build` for `fraud-scoring` (built) and `fraud-investigation-agent` (later); smoke test in the pipeline; push to ECR tagged with the full commit SHA; ECR scans on push |
 | `deploy` | Read function names from SSM; `aws lambda update-function-code` + publish version + update `live` alias |
 | `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
 | `notify` | SNS email with result |
 | manual | `lambda-rollback` |
+
+### How the scoring image is built
+
+```mermaid
+flowchart LR
+  MR["Merge request<br/>changes src/ or services/scoring/"] --> B1["build:scoring-image<br/>docker build + smoke test<br/>(no AWS access)"]
+  MAIN["Merge to main"] --> B2["build:scoring-image:dev<br/>OIDC sign-in"]
+  B2 --> CHK{"image for this<br/>commit in ECR?"}
+  CHK -- yes --> SKIP["skip"]
+  CHK -- no --> BLD["docker build<br/>+ smoke test"] --> PUSH["push to ECR<br/>pfp-dev-fraud-scoring:&lt;commit SHA&gt;<br/>scanned on push"]
+
+  classDef fraudc fill:#eeedfe,stroke:#534ab7,color:#26215c
+  class B1,B2,BLD,PUSH fraudc
+```
+
+| Detail | Choice |
+|---|---|
+| Base image | `public.ecr.aws/lambda/python:3.12`, AWS's official Lambda image (runtime and `boto3` included) |
+| Contents | `pydantic`, `src/pfp/`, `services/scoring/handler.py` only; `.dockerignore` is an allow-list, so tests, docs and secrets can never enter the image |
+| Smoke test | The base image's runtime emulator answers Lambda calls inside the container; the job sends `services/scoring/sample-event.json` (3 payments, 1 broken record) and requires 3 decisions and 1 rejection. A unit test runs the same file, so the numbers can't drift |
+| Tag | Full commit SHA. The repository has immutable tags, so an image always maps to one commit; a rerun for the same commit skips |
+| Repository | Read from SSM `/pfp/dev/fraud-base/ecr/fraud-scoring`, not hard-coded |
+| Permissions | The fraud deploy role may push and pull only `pfp-<env>-fraud-*` repositories; it cannot delete images or repositories, or push to another team's repository (checked with the policy simulator) |
+| Architecture | x86_64 (simplest on GitLab's runners); arm64 is a later cost option |
 
 This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `infra` stage above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 

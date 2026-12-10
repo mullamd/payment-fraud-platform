@@ -1,0 +1,7 @@
+# Allow-list: the image build context holds only what the Dockerfiles copy.
+*
+!src/pfp
+!src/pfp/**
+!services/scoring/handler.py
+!services/scoring/requirements.txt
+**/__pycache__

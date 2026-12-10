@@ -69,3 +69,13 @@ def test_unknown_fields_are_ignored():
 
 def test_empty_batch():
     assert scoring.handler({"eventSource": "aws:kafka", "records": {}})["decisions"] == []
+
+
+def test_sample_event_used_by_the_image_smoke_test():
+    """The pipeline's smoke test expects exactly these numbers from this file."""
+    from pathlib import Path
+
+    sample = Path(__file__).parents[1] / "services" / "scoring" / "sample-event.json"
+    result = scoring.handler(json.loads(sample.read_text()))
+    assert len(result["decisions"]) == 3
+    assert len(result["rejected"]) == 1
