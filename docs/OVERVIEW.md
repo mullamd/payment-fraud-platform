@@ -57,6 +57,73 @@ Green: built. Dashed: designed, not built yet. Every stack publishes names and I
 
 ## 2. What happens to one payment
 
+### Where payments come from
+
+**In a real bank**, nobody types payments into the fraud system. When a card is used, the bank's payment system (card authorization) handles it and, at the same moment, **publishes a copy of the payment as a message to Kafka**. The fraud system listens to Kafka. The payment system never waits for the fraud check, so the two are fully decoupled.
+
+```mermaid
+flowchart LR
+  CARD["💳 Card used<br/>at a shop or online"] --> PSYS["Bank's payment system<br/>(card authorization)"]
+  PSYS -->|"approves"| SHOP["Shop"]
+  PSYS -->|"publishes a copy<br/>one message per payment"| K[("Kafka topic<br/>payments.raw<br/>the fraud system's inbox")]
+  K --> SC["Fraud scoring"] --> OUT["APPROVE / REVIEW / BLOCK"]
+
+  classDef bank fill:#ffffff,stroke:#8a9aa1,color:#16232a
+  classDef fraudc fill:#eeedfe,stroke:#534ab7,color:#26215c
+  class CARD,PSYS,SHOP bank
+  class K,SC,OUT fraudc
+```
+
+**In this project**, there is no real bank, so the **simulator plays the payment system**. It creates synthetic payments and publishes them to Kafka exactly as a payment system would:
+
+```mermaid
+flowchart TB
+  SIM["Simulator<br/>(plays the bank's payment system)"]
+  SIM -->|"1. creates a payment (JSON)<br/>2. signs in to Kafka with IAM, TLS, port 9098<br/>3. sends it to payments.raw, key = card_id"| K[("Kafka<br/>payments.raw")]
+  K -->|"4. AWS polls Kafka for new messages<br/>(event source mapping)"| SC["Scoring Lambda"]
+  SC -->|"5. compares the payment with the card's history<br/>using the 5 fraud rules"| DEC["Decision<br/>APPROVE / REVIEW / BLOCK"]
+  DEC --> STORE[("DynamoDB + S3")]
+  DEC --> LIVE["Live feed and dashboard"]
+
+  classDef fraudc fill:#eeedfe,stroke:#534ab7,color:#26215c
+  classDef ok fill:#d5ecea,stroke:#0d7a73,color:#16232a
+  class SIM,K,SC fraudc
+  class DEC,STORE,LIVE ok
+```
+
+**One message** (real simulator output, `python -m pfp.simulator --count 1`):
+
+```json
+{
+  "payment_id": "p-7-0000001",
+  "card_id": "card-1027",
+  "amount": 89.47,
+  "currency": "USD",
+  "merchant": "FreshMart",
+  "merchant_category": "grocery",
+  "country": "US",
+  "device_id": "dev-346b",
+  "channel": "in_store",
+  "timestamp": "2026-01-05T08:00:03Z"
+}
+```
+
+- **Kafka key = `card_id`**: all payments of one card stay in order, which the velocity rule ("5 payments in 10 minutes") depends on.
+- Nobody calls the fraud system and it calls nobody: producers drop messages into Kafka and the scorer picks them up within milliseconds. That is what makes it **real-time and decoupled**.
+- Every field is defined in [DATA-CONTRACT.md](DATA-CONTRACT.md).
+
+| Role | In a real bank | In this project |
+|---|---|---|
+| Creates payments | Card authorization system | **Simulator** (synthetic data) |
+| Carries them | Kafka | **MSK Serverless** (`fraud-streaming`) |
+| Detects fraud | Fraud engine | **Scoring Lambda + 5 rules** |
+| Stores results | Database and data lake | **DynamoDB + S3** (`fraud-data`) |
+| Shows analysts | Case management tool | **Live feed, dashboard, portal** |
+
+**Sending payments for a demo:** the simulator runs **inside AWS** as a small Lambda, because Kafka is in private subnets with no internet route and accepts only approved security groups. A pipeline button (`PAYMENT_COUNT=1000`, `PAYMENT_RATE=15` per second) sends 1,000 payments over about a minute while the live feed shows each decision as it is made. (Built in Step 17.)
+
+### The full journey of one payment
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -71,7 +138,7 @@ sequenceDiagram
   SIM->>K: card payment to payments.raw
   K->>S: batch of payments
   S->>D: read customer profile
-  S->>S: rules + XGBoost score
+  S->>S: rules (+ XGBoost after the MVP)
   S->>D: save decision (APPROVE / REVIEW / BLOCK)
   S->>K: result to payments.decisions
   D-->>A: stream event (REVIEW or BLOCK only)
@@ -94,7 +161,7 @@ The agent **recommends; a person decides.** It has read-only access and cannot b
 ```mermaid
 flowchart LR
   PAY["Payment"] --> RULES["Rules<br/>velocity, amount spike,<br/>geo mismatch, new device,<br/>high-risk merchant"]
-  PAY --> ML["XGBoost model"]
+  PAY -.-> ML["XGBoost model<br/>(after the MVP)"]
   RULES --> RISK["Risk score<br/>0.00 to 1.00"]
   ML --> RISK
   RISK -- "below 0.40" --> OK["APPROVE"]
