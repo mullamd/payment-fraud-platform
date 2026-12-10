@@ -11,8 +11,8 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 | Purpose | Portfolio project: event-driven fraud detection, AI investigation, banking-style delivery |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v1`), permissions boundary, and this team's own pipeline roles (`pfp-bootstrap-fraud`) |
-| Next | This repository's own infrastructure (`fraud-base`: KMS key, ECR, security groups, scoring role), then MSK, data and the first scored payment (MVP) |
+| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v2`), permissions boundary, this team's own pipeline roles (`pfp-bootstrap-fraud`), and this repository's first stack, `fraud-base` (KMS key, ECR, security groups, scoring role), deployed in dev by the fraud team's own role |
+| Next | `fraud-streaming` (MSK Serverless, on demand), then the backend code and `fraud-data`: the first scored payment (MVP) |
 
 ---
 
@@ -24,7 +24,7 @@ Three repositories, three pipelines, one AWS account. The platform repository ho
 flowchart TB
   subgraph platform["cloudformation-infra: platform team"]
     BOOT["Bootstrap<br/>OIDC, pipeline roles,<br/>permissions boundary"]
-    CIT["CI templates ci-v1<br/>used by all 3 repos"]
+    CIT["CI templates ci-v2<br/>used by all 3 repos"]
     NET["Network<br/>VPC, subnets, endpoints"]
   end
   subgraph fraud["payment-fraud-platform: fraud team (this repo)"]
@@ -41,8 +41,8 @@ flowchart TB
 
   classDef built fill:#d5ecea,stroke:#0d7a73,color:#16232a
   classDef planned fill:#ffffff,stroke:#8a9aa1,stroke-dasharray:5 4,color:#4a5d66
-  class BOOT,CIT,NET built
-  class FB,FS,FD,PB,EKS planned
+  class BOOT,CIT,NET,FB built
+  class FS,FD,PB,EKS planned
 ```
 
 Green: built. Dashed: designed, not built yet. Every stack publishes names and IDs to SSM Parameter Store; pipelines and services read them instead of hard-coding anything.
@@ -157,11 +157,12 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Network product (VPC, subnets, gateway endpoints) in dev | Done |
 | Interface VPC endpoints (off by default, tested) | Done |
 | Final architecture: platform repository + app-owned infrastructure | Done |
-| Shared CI templates (`ci-v1`) | Done |
+| Shared CI templates (`ci-v1`; `ci-v2` adds `CAPABILITIES` for stacks that create IAM roles) | Done |
 | Bootstrap: permissions boundary and this repository's pipeline roles (CI/CD variables set) | Done |
-| This repository's `infra/`: `fraud-base` (KMS, ECR, security groups, scoring role) | Next |
-| This repository's `infra/`: `fraud-streaming` (MSK), `fraud-data` (tables, S3, Lambdas) | Planned |
-| Backend: simulator, scoring Lambda (first scored payment = MVP), investigation agent | Planned |
-| Portal `infra/` (EKS) and risk analytics portal | Planned |
+| Step 14: `fraud-base` (KMS, ECR, security groups, scoring role), deployed in dev | Done |
+| Step 15: `fraud-streaming` (MSK Serverless, on demand) | Next |
+| Step 16: backend code: simulator, fraud rules, scoring Lambda image | Planned |
+| Step 17: `fraud-data` (tables, S3, Athena, scoring Lambda): first scored payment (MVP) | Planned |
+| After the MVP: investigation agent, observability, portal `infra/` (EKS) and risk analytics portal | Planned |
 
 Step-by-step infrastructure progress: [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#progress).
