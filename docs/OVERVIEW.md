@@ -11,8 +11,8 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 | Purpose | Portfolio project: event-driven fraud detection, AI investigation, banking-style delivery |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v2`), permissions boundary, this team's own pipeline roles (`pfp-bootstrap-fraud`), and this repository's first stack, `fraud-base` (KMS key, ECR, security groups, scoring role), deployed in dev by the fraud team's own role |
-| Next | `fraud-streaming` (MSK Serverless, on demand), then the backend code and `fraud-data`: the first scored payment (MVP) |
+| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v2`), permissions boundary, this team's own pipeline roles (`pfp-bootstrap-fraud`), and this repository's first stack, `fraud-base` (KMS key, ECR, security groups, scoring role), deployed in dev by the fraud team's own role; `fraud-streaming` (MSK Serverless) proven in dev and deleted again: it runs only while testing |
+| Next | Backend code (simulator, fraud rules, scoring Lambda image), then `fraud-data`: the first scored payment (MVP) |
 
 ---
 
@@ -29,7 +29,7 @@ flowchart TB
   end
   subgraph fraud["payment-fraud-platform: fraud team (this repo)"]
     FB["fraud-base<br/>KMS key, ECR, roles"]
-    FS["fraud-streaming<br/>MSK, on demand"]
+    FS["fraud-streaming<br/>MSK, on demand (proven, off)"]
     FD["fraud-data<br/>DynamoDB, S3, Athena,<br/>scoring + agent Lambdas"]
   end
   subgraph portal["risk-analytics-portal: portal team"]
@@ -160,8 +160,8 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Shared CI templates (`ci-v1`; `ci-v2` adds `CAPABILITIES` for stacks that create IAM roles) | Done |
 | Bootstrap: permissions boundary and this repository's pipeline roles (CI/CD variables set) | Done |
 | Step 14: `fraud-base` (KMS, ECR, security groups, scoring role), deployed in dev | Done |
-| Step 15: `fraud-streaming` (MSK Serverless, on demand) | Next |
-| Step 16: backend code: simulator, fraud rules, scoring Lambda image | Planned |
+| Step 15: `fraud-streaming` (MSK Serverless, on demand): ▶ deploy, ■ destroy; proven in dev, then deleted | Done |
+| Step 16: backend code: simulator, fraud rules, scoring Lambda image | Next |
 | Step 17: `fraud-data` (tables, S3, Athena, scoring Lambda): first scored payment (MVP) | Planned |
 | After the MVP: investigation agent, observability, portal `infra/` (EKS) and risk analytics portal | Planned |
 
