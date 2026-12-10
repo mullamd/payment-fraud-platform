@@ -109,6 +109,8 @@ flowchart LR
 | Repository | Read from SSM `/pfp/dev/fraud-base/ecr/fraud-scoring`, not hard-coded |
 | Permissions | The fraud deploy role may push and pull only `pfp-<env>-fraud-*` repositories; it cannot delete images or repositories, or push to another team's repository (checked with the policy simulator) |
 | Architecture | x86_64 (simplest on GitLab's runners); arm64 is a later cost option |
+| OS updates | `dnf upgrade -y --releasever=latest` at build time: the base image lags behind OS security fixes. The first image (no updates) scanned 0 critical, 24 high, 23 medium, 7 low, all in OS packages; none in our code |
+| Scanning | ECR basic scanning (free) checks OS packages only, not Python libraries; Amazon Inspector enhanced scanning covers both (planned with the security gate) |
 
 This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `infra` stage above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
