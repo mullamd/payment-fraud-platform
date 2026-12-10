@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fraud-streaming: Amazon MSK Serverless (Kafka) for payment transactions.
+  IAM sign-in only, in the private subnets, reachable only through the MSK
+  security group from fraud-base. ON DEMAND: about $0.75 per hour while it
+  exists, so it is deployed for a test session and destroyed afterwards.
+  Publishes the cluster ARN and name to SSM under
+  /<ProjectName>/<Environment>/fraud-streaming/.
+
+Metadata:
+  # cfn-lint reads the parameter files literally: it treats the SSM paths as the
+  # values, so a List parameter "is not an array" (E2900) and a security group
+  # path "is not an sg- ID" (W1030 on the cluster). CloudFormation resolves the
+  # SSM paths at deploy time, so both are false positives for this template.
+  cfn-lint:
+    config:
+      ignore_checks: [E2900]
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "Naming"}
+        Parameters: [ProjectName, Environment, AppName, Owner]
+      - Label: {default: "From other stacks (SSM)"}
+        Parameters: [PrivateSubnetIds, MskSecurityGroupId]
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: pfp
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Project prefix for names and SSM paths.
+  Environment:
+    Type: String
+    AllowedValues: [dev, preprod, prod]
+    Description: Deployment environment.
+  AppName:
+    Type: String
+    Default: fraud
+    AllowedValues: [fraud]
+    Description: Application name; the pipeline roles only allow pfp-<env>-fraud-* names.
+  Owner:
+    Type: String
+    Description: Owner tag value.
+  PrivateSubnetIds:
+    Type: AWS::SSM::Parameter::Value<List<String>>
+    Description: SSM path of the private subnet IDs published by the network product (2 AZs).
+  MskSecurityGroupId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the MSK security group published by fraud-base.
+
+Resources:
+  # Encryption at rest: MSK Serverless always uses an AWS-owned key and has no
+  # setting for a customer key. The fraud key protects what we keep (DynamoDB, S3).
+  # Encryption in transit: always TLS. Sign-in: IAM only (port 9098).
+  # Every property is create-only: a change replaces the cluster, which is fine
+  # for an on-demand stack that holds no data we keep.
+  Cluster:
+    Type: AWS::MSK::ServerlessCluster
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM path, resolved at deploy time (see top)
+    Properties:
+      ClusterName: !Sub "${ProjectName}-${Environment}-${AppName}-stream"
+      ClientAuthentication:
+        Sasl:
+          Iam:
+            Enabled: true
+      VpcConfigs:
+        - SubnetIds: !Ref PrivateSubnetIds
+          SecurityGroups: [!Ref MskSecurityGroupId]
+      Tags:
+        Name: !Sub "${ProjectName}-${Environment}-${AppName}-stream"
+        App: !Ref AppName
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+        Owner: !Ref Owner
+        ManagedBy: CloudFormation
+        Lifetime: on-demand
+
+  # ------------------------------------------------------------- SSM outputs
+  # The scoring Lambda's Kafka trigger needs only the ARN. Clients that need the
+  # broker addresses get them with: aws kafka get-bootstrap-brokers --cluster-arn <arn>
+  ClusterArnParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/fraud-streaming/msk/cluster-arn"
+      Type: String
+      Value: !Ref Cluster
+      Description: MSK Serverless cluster ARN (fraud-streaming)
+
+  ClusterNameParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/fraud-streaming/msk/cluster-name"
+      Type: String
+      Value: !Sub "${ProjectName}-${Environment}-${AppName}-stream"
+      Description: MSK Serverless cluster name (fraud-streaming)
+
+Outputs:
+  ClusterArn:
+    Description: MSK Serverless cluster ARN
+    Value: !Ref Cluster
+  ClusterName:
+    Description: MSK Serverless cluster name
+    Value: !Sub "${ProjectName}-${Environment}-${AppName}-stream"
