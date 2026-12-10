@@ -1,0 +1,5 @@
+# What the CI test job installs (test:unit runs `pip install -r requirements-dev.txt`).
+# Only what the code under test imports, so the job stays fast.
+pydantic>=2.8,<3
+pytest>=8,<9
+pytest-cov>=5,<8

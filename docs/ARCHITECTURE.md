@@ -47,8 +47,8 @@ flowchart LR
 | `payments.decisions` | `card_id` | Scoring results for downstream consumers |
 | `payments.dlq` | `card_id` | Records that failed processing after retries |
 
-- MSK Provisioned, 2 × `kafka.t3.small` brokers across 2 AZs (dev); 3 × `kafka.m5.large` defined for preprod and prod.
-- IAM access control and TLS in transit; encryption at rest with a customer-managed KMS key.
+- **MSK Serverless** (stack `fraud-streaming`), created only while testing: no brokers to size; about $0.75 per hour.
+- IAM access control on port 9098 and TLS in transit; encryption at rest with an AWS-owned key (MSK Serverless has no customer-key setting; the fraud key protects what we keep, in DynamoDB and S3).
 
 ## 4. Fraud scoring
 
@@ -62,7 +62,11 @@ flowchart LR
 | New device | Payment from a device not seen for this card |
 | High-risk merchant | Merchant category with elevated fraud rates |
 
-**ML model:** XGBoost trained on simulator data, packaged into the Lambda container image.
+Code: `src/pfp/rules.py` (rules, weights, thresholds), `src/pfp/profiles.py`, `services/scoring/handler.py` (Lambda entry point). Each rule adds a weight; the weights add up to the risk score (capped at 1.0). Only **approved** payments update a card's profile: a REVIEW or BLOCK must not teach the profile the fraudster's device, country or amounts.
+
+**MVP: rules only.** Decisions carry `model_version: "none"` and `model_score: null`. On 5,000 simulated payments the rules flag every injected fraud pattern with no false alarms; that only shows the rules match the simulator's patterns, not real-world accuracy, which is why the model comes next.
+
+**ML model (after the MVP):** XGBoost trained on simulator data, packaged into the Lambda container image.
 
 **Decision:** rules and model score are combined into a risk score and mapped to `APPROVE` (< 0.40), `REVIEW` (0.40–0.80) or `BLOCK` (≥ 0.80). Every decision stores the rules fired, the model score, and the model version.
 
