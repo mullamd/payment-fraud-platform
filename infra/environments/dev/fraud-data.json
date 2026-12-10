@@ -1,0 +1,5 @@
+[
+  {"ParameterKey": "Environment", "ParameterValue": "dev"},
+  {"ParameterKey": "Owner", "ParameterValue": "md-mulla"},
+  {"ParameterKey": "FraudKeyArn", "ParameterValue": "/pfp/dev/fraud-base/kms/key-arn"}
+]

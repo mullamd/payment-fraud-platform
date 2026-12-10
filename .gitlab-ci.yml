@@ -232,3 +232,14 @@ deploy:fraud-streaming:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-
 destroy:fraud-streaming:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-streaming, REQUIRE_CONFIRMATION: "false"}}
 destroy:fraud-streaming:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-streaming}}
 destroy:fraud-streaming:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-streaming}}
+
+# fraud-data: DynamoDB tables, S3 data lake, Glue table, Athena workgroup.
+# ALWAYS ON and about $0 when idle, so dev deploys automatically after fraud-base.
+# It holds data: every destroy needs CONFIRM_DESTROY=<stack name>, and the bucket
+# must be empty first.
+deploy:fraud-data:dev: {extends: .deploy-dev, variables: {PRODUCT: fraud-data}, needs: ["deploy:fraud-base:dev"]}
+deploy:fraud-data:preprod: {extends: .deploy-preprod, variables: {PRODUCT: fraud-data}, needs: ["deploy:fraud-data:dev"]}
+deploy:fraud-data:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-data}, needs: ["deploy:fraud-data:preprod"]}
+destroy:fraud-data:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-data}}
+destroy:fraud-data:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-data, REQUIRE_CONFIRMATION: "true"}}
+destroy:fraud-data:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-data}}
