@@ -1,0 +1,40 @@
+name: fraud-streaming
+version: 1.0.0
+description: >-
+  Amazon MSK Serverless (Kafka) for payment transactions: IAM sign-in only,
+  private subnets, reachable only from the scoring security group. On demand.
+owner: fraud-team
+template: template.yaml
+
+depends_on: [network (cloudformation-infra), fraud-base (MSK security group)]
+used_by: [fraud-data (scoring Lambda Kafka trigger), transaction simulator]
+
+parameters:
+  ProjectName: Project prefix (default pfp)
+  Environment: dev | preprod | prod
+  AppName: fraud (fixed)
+  Owner: Owner tag value
+  PrivateSubnetIds: SSM path of the private subnet IDs, for example /pfp/dev/network/private-subnet-ids
+  MskSecurityGroupId: SSM path of the MSK security group, for example /pfp/dev/fraud-base/sg/msk
+
+ssm_parameters:
+  - /<ProjectName>/<Environment>/fraud-streaming/msk/cluster-arn
+  - /<ProjectName>/<Environment>/fraud-streaming/msk/cluster-name
+
+lifetime: on-demand (deploy for a test session, destroy afterwards)
+
+cost:
+  cluster: "about $0.75 per hour while it exists (about $550 per month if left running)"
+  partitions: "about $0.0015 per partition per hour"
+  data: "about $0.10 per GB in, $0.05 per GB out; test traffic is a few MB"
+  test_session: "about $1.50 for two hours"
+
+encryption:
+  at_rest: AWS-owned key (MSK Serverless has no customer-key setting)
+  in_transit: TLS, always on
+
+stack_name: <ProjectName>-<Environment>-fraud-streaming
+
+environments:
+  supported: [dev, preprod, prod]
+  parameter_file: infra/environments/<Environment>/fraud-streaming.json

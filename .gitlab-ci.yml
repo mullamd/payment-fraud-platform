@@ -132,3 +132,19 @@ deploy:fraud-base:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-base,
 destroy:fraud-base:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-base}}
 destroy:fraud-base:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-base}}
 destroy:fraud-base:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-base}}
+
+# fraud-streaming: MSK Serverless (Kafka). ON DEMAND, about $0.75 per hour:
+# - dev deploy is manual (merging costs nothing; click it to start a test session);
+#   allow_failure keeps the pipeline green while it waits
+# - dev destroy is one click (no confirmation): Kafka holds no data we keep
+# - prod keeps the usual approval and typed confirmation
+.on-demand: &on-demand
+  - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    when: manual
+    allow_failure: true
+deploy:fraud-streaming:dev: {extends: .deploy-dev, variables: {PRODUCT: fraud-streaming}, rules: *on-demand}
+deploy:fraud-streaming:preprod: {extends: .deploy-preprod, variables: {PRODUCT: fraud-streaming}, needs: ["deploy:fraud-streaming:dev"]}
+deploy:fraud-streaming:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-streaming}, needs: ["deploy:fraud-streaming:preprod"]}
+destroy:fraud-streaming:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-streaming, REQUIRE_CONFIRMATION: "false"}}
+destroy:fraud-streaming:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-streaming}}
+destroy:fraud-streaming:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-streaming}}
