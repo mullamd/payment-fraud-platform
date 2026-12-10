@@ -1,0 +1,5 @@
+[
+  {"ParameterKey": "Environment", "ParameterValue": "preprod"},
+  {"ParameterKey": "Owner", "ParameterValue": "md-mulla"},
+  {"ParameterKey": "FraudKeyArn", "ParameterValue": "/pfp/preprod/fraud-base/kms/key-arn"}
+]

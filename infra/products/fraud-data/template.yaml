@@ -1,0 +1,334 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fraud-data: where fraud decisions are stored. DynamoDB tables for decisions and
+  card profiles (on-demand, fraud KMS key), an S3 data lake for decision history,
+  and a Glue table + Athena workgroup to query it with SQL. Always on: about $0 when
+  idle (no servers; pay per request and per GB). Publishes names to SSM under
+  /<ProjectName>/<Environment>/fraud-data/ for the Lambdas and the portal.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "Naming"}
+        Parameters: [ProjectName, Environment, AppName, Owner]
+      - Label: {default: "From fraud-base (SSM)"}
+        Parameters: [FraudKeyArn]
+      - Label: {default: "Settings"}
+        Parameters: [AthenaScanLimitBytes, AthenaResultsDays]
+  cfn-lint:
+    config:
+      ignore_checks:
+        # cfn-lint reads the SSM path in the parameter file as the value itself
+        - E2900
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: pfp
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Project prefix for names and SSM paths.
+  Environment:
+    Type: String
+    AllowedValues: [dev, preprod, prod]
+    Description: Deployment environment.
+  AppName:
+    Type: String
+    Default: fraud
+    AllowedValues: [fraud]
+    Description: Application name; the pipeline roles only allow pfp-<env>-fraud-* names.
+  Owner:
+    Type: String
+    Description: Owner tag value.
+  FraudKeyArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the fraud KMS key ARN published by fraud-base.
+  AthenaScanLimitBytes:
+    Type: Number
+    Default: 1073741824
+    MinValue: 10485760
+    Description: Cost guardrail - the most data one Athena query may scan (default 1 GB, about $0.005).
+  AthenaResultsDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    Description: Days to keep Athena query results.
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+Resources:
+  # ----------------------------------------------------------------- DynamoDB
+  # One item per scored payment (docs/DATA-CONTRACT.md section 2). The stream feeds
+  # the investigation agent later (REVIEW / BLOCK); it costs nothing until read.
+  DecisionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${ProjectName}-${Environment}-${AppName}-decisions"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: payment_id, AttributeType: S}
+        - {AttributeName: card_id, AttributeType: S}
+        - {AttributeName: decided_at, AttributeType: S}
+      KeySchema:
+        - {AttributeName: payment_id, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: card-decided
+          KeySchema:
+            - {AttributeName: card_id, KeyType: HASH}
+            - {AttributeName: decided_at, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref FraudKeyArn
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # What is normal for each card (DATA-CONTRACT.md section 3); read and updated by
+  # the scoring Lambda for every payment.
+  ProfilesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${ProjectName}-${Environment}-${AppName}-profiles"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: card_id, AttributeType: S}
+      KeySchema:
+        - {AttributeName: card_id, KeyType: HASH}
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref FraudKeyArn
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # ------------------------------------------------------------- S3 data lake
+  # decisions/dt=YYYY-MM-DD/  every decision as JSON lines (written by the scoring Lambda)
+  # athena-results/           query results, deleted after AthenaResultsDays
+  # Bucket names are global, so the account ID makes it unique. A bucket must be
+  # empty before the stack can delete it.
+  DataLakeBucket:
+    Type: AWS::S3::Bucket
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            # FraudKeyArn is an SSM path in the parameter file; CloudFormation resolves
+            # it to the key ARN at deploy time, cfn-lint checks the path itself
+            - W1030
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-${AppName}-datalake-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref FraudKeyArn
+            BucketKeyEnabled: true   # far fewer KMS calls, so far lower KMS cost
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-old-athena-results
+            Status: Enabled
+            Prefix: athena-results/
+            ExpirationInDays: !Ref AthenaResultsDays
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  DataLakeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataLakeBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyWithoutTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt DataLakeBucket.Arn
+              - !Sub "${DataLakeBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ------------------------------------------------------ Glue + Athena (SQL)
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "${ProjectName}_${Environment}_${AppName}"
+        Description: Fraud decision history in the S3 data lake.
+
+  # Partition projection: Athena computes the dt=YYYY-MM-DD partitions from the
+  # settings below, so new days are queryable at once with no crawler to run or pay for.
+  DecisionsGlueTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: decisions
+        Description: One row per scored payment (docs/DATA-CONTRACT.md section 2).
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: json
+          projection.enabled: "true"
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: "2026-01-01,NOW"
+          projection.dt.interval: "1"
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataLakeBucket}/decisions/dt=${!dt}/"
+        PartitionKeys:
+          - {Name: dt, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataLakeBucket}/decisions/"
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - {Name: schema_version, Type: string}
+            - {Name: payment_id, Type: string}
+            - {Name: card_id, Type: string}
+            - {Name: customer_id, Type: string}
+            - {Name: amount, Type: double}
+            - {Name: currency, Type: string}
+            - {Name: merchant, Type: string}
+            - {Name: merchant_category, Type: string}
+            - {Name: country, Type: string}
+            - {Name: device_id, Type: string}
+            - {Name: channel, Type: string}
+            - {Name: timestamp, Type: string}
+            - {Name: decision, Type: string}
+            - {Name: risk_score, Type: double}
+            - {Name: model_score, Type: double}
+            - {Name: rules_fired, Type: "array<struct<rule:string,detail:string,weight:double>>"}
+            - {Name: model_version, Type: string}
+            - {Name: rules_version, Type: string}
+            - {Name: decided_at, Type: string}
+            - {Name: latency_ms, Type: int}
+            - {Name: investigation_status, Type: string}
+
+  # Results encrypted with the fraud key; the per-query scan limit is a cost guardrail.
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-${AppName}-analytics"
+      Description: SQL on the fraud decision history.
+      RecursiveDeleteOption: true
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: !Ref AthenaScanLimitBytes
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${DataLakeBucket}/athena-results/"
+          EncryptionConfiguration:
+            EncryptionOption: SSE_KMS
+            KmsKey: !Ref FraudKeyArn
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # ------------------------------------------------------------- SSM outputs
+  DecisionsTableParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/dynamodb/decisions-table"
+      Type: String
+      Value: !Ref DecisionsTable
+      Description: Decisions table name (scoring Lambda, portal).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+  DecisionsStreamParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/dynamodb/decisions-stream-arn"
+      Type: String
+      Value: !GetAtt DecisionsTable.StreamArn
+      Description: Decisions stream ARN (investigation agent trigger, later).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+  ProfilesTableParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/dynamodb/profiles-table"
+      Type: String
+      Value: !Ref ProfilesTable
+      Description: Card profiles table name (scoring Lambda).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+  DataLakeBucketParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/s3/datalake-bucket"
+      Type: String
+      Value: !Ref DataLakeBucket
+      Description: Data lake bucket name (scoring Lambda writes decisions/).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+  GlueDatabaseParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/glue/database"
+      Type: String
+      Value: !Ref GlueDatabase
+      Description: Glue database with the decisions table (Athena, portal).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+  AthenaWorkGroupParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-data/athena/workgroup"
+      Type: String
+      Value: !Ref AthenaWorkGroup
+      Description: Athena workgroup for decision queries (portal, demos).
+      Tags: {App: !Ref AppName, Project: !Ref ProjectName, Environment: !Ref Environment}
+
+Outputs:
+  DecisionsTableName:
+    Value: !Ref DecisionsTable
+  ProfilesTableName:
+    Value: !Ref ProfilesTable
+  DataLakeBucketName:
+    Value: !Ref DataLakeBucket
+  GlueDatabaseName:
+    Value: !Ref GlueDatabase
+  AthenaWorkGroupName:
+    Value: !Ref AthenaWorkGroup

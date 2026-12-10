@@ -160,7 +160,7 @@ Each stack is `pfp-<env>-<product>`, deployed with the shared CI templates (chan
 |---|---|---|
 | `fraud-base` | **Deployed in dev (Step 14):** KMS key, ECR repository `fraud-scoring`, IAM role for the scoring Lambda (inside the permissions boundary), security groups for the Lambda and MSK (MSK accepts port 9098 only from the Lambda's group). **Added with the agent, after the MVP:** ECR repository `fraud-investigation-agent`, the agent's role, Bedrock Guardrail | Always on (about $1 per month for the key) |
 | `fraud-streaming` | Amazon **MSK Serverless** cluster `pfp-<env>-fraud-stream`: IAM sign-in only (port 9098), private subnets, reachable only through the MSK security group from `fraud-base`. Encrypted at rest with an AWS-owned key (MSK Serverless has no customer-key setting; the fraud key protects what we keep, in DynamoDB and S3) and always TLS in transit | On demand, about $0.75 per hour: the dev deploy is a manual ▶ button, the dev destroy is one click on ■ (the environment's stop action). MSK creates its own VPC endpoint in our subnets (tagged `AWSMSKManaged=true`) with the execution role's permissions; the platform allows exactly that, scoped by the tag. Proven in dev on 2026-12-10 (test cost about $0.25) |
-| `fraud-data` | DynamoDB tables (`decisions`, `profiles`, `investigations`), S3 data lake, Glue catalog, Athena workgroup, the scoring and agent Lambda functions with their MSK and DynamoDB Streams triggers | Always on (cents); stateful resources use `DeletionPolicy: Retain` |
+| `fraud-data` | DynamoDB `pfp-<env>-fraud-decisions` (key `payment_id`, index `card-decided` on `card_id` + `decided_at`, stream for the agent) and `pfp-<env>-fraud-profiles` (key `card_id`): on-demand, fraud KMS key, point-in-time recovery, deletion protection in prod. S3 data lake `pfp-<env>-fraud-datalake-<account-id>` (fraud KMS key with a bucket key, public access blocked, TLS-only policy, `athena-results/` kept 7 days). Glue table `pfp_<env>_fraud.decisions` with partition projection on `dt` (no crawler). Athena workgroup `pfp-<env>-fraud-analytics` with a 1 GB per-query scan limit. The `investigations` table comes with the agent; the Lambda functions and their triggers come in Step 17c | Always on, about $0 when idle. Holds data: destroy needs typed confirmation and an empty bucket |
 | `fraud-observability` (after the MVP) | SNS topics, EventBridge rules including the security gate, CloudWatch alarms and dashboard | Always on (cents) |
 
 The portal's read access is granted here: the fraud key policy and table permissions allow the portal pod role to decrypt and read.
@@ -188,7 +188,8 @@ Every stack writes the names and IDs others need to **SSM Parameter Store**; pip
 | `/pfp/dev/fraud-base/kms/key-arn` | `fraud-base` | `fraud-streaming`, `fraud-data`, portal pod role grant |
 | `/pfp/dev/fraud-streaming/msk/cluster-arn`, `.../msk/cluster-name` | `fraud-streaming` | scoring Lambda's Kafka trigger (ARN only); the simulator gets the broker addresses with `aws kafka get-bootstrap-brokers --cluster-arn <arn>` (CloudFormation does not return them for MSK Serverless) |
 | `/pfp/dev/fraud-data/lambda/fraud-scoring`, `.../fraud-investigation-agent` | `fraud-data` | backend deploy job |
-| `/pfp/dev/fraud-data/dynamodb/decisions-table` | `fraud-data` | services at runtime, portal |
+| `/pfp/dev/fraud-data/dynamodb/decisions-table`, `.../decisions-stream-arn`, `.../profiles-table` | `fraud-data` | scoring Lambda, investigation agent (stream), portal |
+| `/pfp/dev/fraud-data/s3/datalake-bucket`, `.../glue/database`, `.../athena/workgroup` | `fraud-data` | scoring Lambda (writes `decisions/`), portal and demos (Athena) |
 
 ### First-time setup order
 

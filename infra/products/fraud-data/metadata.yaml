@@ -1,0 +1,51 @@
+name: fraud-data
+version: 1.0.0
+description: >-
+  Where fraud decisions are stored: DynamoDB tables for decisions and card
+  profiles, an S3 data lake for decision history, and a Glue table and Athena
+  workgroup to query it with SQL. Always on; about $0 when idle.
+owner: fraud-team
+template: template.yaml
+
+depends_on: [fraud-base (KMS key)]
+used_by: [scoring Lambda (Step 17c), investigation agent (decisions stream, later), risk analytics portal (Step 18)]
+
+parameters:
+  ProjectName: Project prefix (default pfp)
+  Environment: dev | preprod | prod
+  AppName: fraud (fixed)
+  Owner: Owner tag value
+  FraudKeyArn: SSM path of the fraud KMS key ARN, for example /pfp/dev/fraud-base/kms/key-arn
+  AthenaScanLimitBytes: Most data one Athena query may scan (default 1 GB)
+  AthenaResultsDays: Days to keep Athena query results (default 7)
+
+ssm_parameters:
+  - /<ProjectName>/<Environment>/fraud-data/dynamodb/decisions-table
+  - /<ProjectName>/<Environment>/fraud-data/dynamodb/decisions-stream-arn
+  - /<ProjectName>/<Environment>/fraud-data/dynamodb/profiles-table
+  - /<ProjectName>/<Environment>/fraud-data/s3/datalake-bucket
+  - /<ProjectName>/<Environment>/fraud-data/glue/database
+  - /<ProjectName>/<Environment>/fraud-data/athena/workgroup
+
+lifetime: always on (holds data)
+
+cost:
+  dynamodb: "on-demand: $0 when idle; about $1.25 per million writes; point-in-time recovery about $0.20 per GB-month"
+  s3: "about $0.023 per GB-month; test data is a few MB"
+  athena: "about $5 per TB scanned; one query is capped at 1 GB (about $0.005)"
+  glue_catalog: "free (under one million objects)"
+  idle_total: "about $0 per month"
+
+encryption:
+  at_rest: fraud KMS key (DynamoDB tables, S3 bucket with a bucket key, Athena results)
+  in_transit: TLS; the bucket policy denies any request without TLS
+
+deletion: >-
+  The bucket must be empty before the stack can be deleted, and prod tables have
+  deletion protection. Destroying dev needs typed confirmation because it holds data.
+
+stack_name: <ProjectName>-<Environment>-fraud-data
+
+environments:
+  supported: [dev, preprod, prod]
+  parameter_file: infra/environments/<Environment>/fraud-data.json
