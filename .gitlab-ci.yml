@@ -31,6 +31,7 @@ stages:
   - test
   - build
   - deploy
+  - demo
   - verify
   - notify
   - destroy
@@ -260,3 +261,151 @@ deploy:fraud-data:prod: {extends: .deploy-prod, variables: {PRODUCT: fraud-data}
 destroy:fraud-data:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-data}}
 destroy:fraud-data:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-data, REQUIRE_CONFIRMATION: "true"}}
 destroy:fraud-data:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-data}}
+
+# fraud-processing: scoring Lambda + Kafka trigger, simulator Lambda, logs, dashboard.
+# ON DEMAND with fraud-streaming (about $0.20 per hour for the trigger's poller, plus
+# Lambda pennies). Needs fraud-streaming running in the same environment.
+# Two values change every session and are not in the parameter file: the image tag
+# (newest image in the environment's ECR repository, or IMAGE_TAG if set) and the Kafka
+# broker addresses (CloudFormation cannot read them from MSK Serverless). This job looks
+# both up, prints them, adds them to a copy of the parameter file, then runs the shared
+# deploy script unchanged. Afterwards it makes sure the Kafka topic exists.
+.fraud-processing-deploy:
+  variables:
+    PRODUCT: fraud-processing
+  script:
+    - |
+      CLUSTER_ARN=$(aws ssm get-parameter --name "/pfp/$TARGET_ENV/fraud-streaming/msk/cluster-arn" \
+        --query Parameter.Value --output text 2>/dev/null) || CLUSTER_ARN=""
+      if [ -z "$CLUSTER_ARN" ]; then
+        echo "Kafka (fraud-streaming) is not running in $TARGET_ENV. Run deploy:fraud-streaming:$TARGET_ENV first."
+        exit 1
+      fi
+      STATE=$(aws kafka describe-cluster-v2 --cluster-arn "$CLUSTER_ARN" --query ClusterInfo.State --output text)
+      [ "$STATE" = "ACTIVE" ] || { echo "Kafka cluster is $STATE, not ACTIVE yet; try again in a few minutes."; exit 1; }
+      BROKERS=$(aws kafka get-bootstrap-brokers --cluster-arn "$CLUSTER_ARN" \
+        --query BootstrapBrokerStringSaslIam --output text)
+
+      REPO_URI=$(aws ssm get-parameter --name "/pfp/$TARGET_ENV/fraud-base/ecr/fraud-scoring" \
+        --query Parameter.Value --output text)
+      if [ -z "${IMAGE_TAG:-}" ]; then
+        IMAGE_TAG=$(aws ecr describe-images --repository-name "${REPO_URI##*/}" \
+          --query "sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]" --output text)
+      fi
+      if ! echo "$IMAGE_TAG" | grep -Eq '^[0-9a-f]{40}$'; then
+        echo "No usable image in ${REPO_URI##*/} (found: $IMAGE_TAG). Push one first (build job on main)."
+        exit 1
+      fi
+      echo "Session values:"
+      echo "  Kafka cluster : ${CLUSTER_ARN##*/cluster/} ($STATE)"
+      echo "  Brokers       : $BROKERS"
+      echo "  Image         : ${REPO_URI##*/}:$IMAGE_TAG"
+      aws ecr describe-images --repository-name "${REPO_URI##*/}" --image-ids imageTag="$IMAGE_TAG" \
+        --query "imageDetails[0].{pushed:imagePushedAt,scan:imageScanStatus.status,findings:imageScanFindingsSummary.findingSeverityCounts}" \
+        --output json
+
+      # Copy of the parameter file with the two session values added (the file in Git
+      # stays unchanged; the job log above records the values).
+      tr -d '\r' < "$PARAMETER_FILE" | sed '$d' | sed '$ s/}$/},/' > /tmp/fraud-processing.json
+      printf '  {"ParameterKey": "ImageTag", "ParameterValue": "%s"},\n' "$IMAGE_TAG" >> /tmp/fraud-processing.json
+      printf '  {"ParameterKey": "BootstrapServers", "ParameterValue": "%s"}\n]\n' "$BROKERS" >> /tmp/fraud-processing.json
+      export PARAMETER_FILE=/tmp/fraud-processing.json
+    - !reference [.cfn-deploy, script]
+    - |
+      # MSK Serverless does not create topics on first use. The simulator creates it
+      # (it is the only role allowed to); the trigger starts reading once it exists.
+      echo "Making sure the Kafka topic payments.raw exists:"
+      aws lambda invoke --function-name "pfp-$TARGET_ENV-fraud-simulator" \
+        --cli-binary-format raw-in-base64-out --payload '{"create_topic_only": true}' \
+        --cli-read-timeout 0 /tmp/topic.json --query FunctionError --output text > /tmp/error.txt
+      cat /tmp/topic.json; echo
+      grep -q None /tmp/error.txt || { echo "Creating the topic failed (see the simulator log)."; exit 1; }
+
+deploy:fraud-processing:dev:
+  extends: [.deploy-dev, .fraud-processing-deploy]
+  rules: *on-demand
+deploy:fraud-processing:preprod:
+  extends: [.deploy-preprod, .fraud-processing-deploy]
+  needs: ["deploy:fraud-processing:dev"]
+deploy:fraud-processing:prod:
+  extends: [.deploy-prod, .fraud-processing-deploy]
+  needs: ["deploy:fraud-processing:preprod"]
+# No data in this stack (decisions are kept in fraud-data), so dev destroy is one click.
+# Destroy it before fraud-streaming. It can take 10-20 minutes: AWS removes the Lambdas'
+# network interfaces in the background (no cost while it waits).
+destroy:fraud-processing:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-processing, REQUIRE_CONFIRMATION: "false"}}
+destroy:fraud-processing:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-processing}}
+destroy:fraud-processing:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-processing}}
+
+# ----------------------------------------------------------------------- demo
+
+# ▶ Send demo payments through the running system (dev only; manual).
+# Set PAYMENT_COUNT / PAYMENT_RATE when running the job to change the defaults.
+# The simulator Lambda sends them to Kafka (its limits: up to 5000 payments, 100 per
+# second, 600 seconds); then this job waits for the scoring Lambda and counts this run's
+# decisions in its log. The live dashboard and src/scripts/live_feed.py show the same.
+send-payments:dev:
+  stage: demo
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  needs: []
+  interruptible: false
+  cache: []
+  resource_group: pfp-dev-fraud-demo     # one demo run at a time
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: https://gitlab.com
+  variables:
+    GIT_STRATEGY: none
+    TARGET_ENV: dev
+    PAYMENT_COUNT: "1000"
+    PAYMENT_RATE: "15"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  before_script:
+    - !reference [.cfn-deploy, before_script]
+  script:
+    - |
+      SIM="pfp-$TARGET_ENV-fraud-simulator"; SCORING="pfp-$TARGET_ENV-fraud-scoring"
+      LOG_GROUP="/aws/lambda/$SCORING"
+      aws lambda get-function-configuration --function-name "$SIM" --query State --output text > /dev/null 2>&1 \
+        || { echo "fraud-processing is not deployed in $TARGET_ENV. Run deploy:fraud-processing:$TARGET_ENV first."; exit 1; }
+
+      echo "1. Kafka topic payments.raw:"
+      aws lambda invoke --function-name "$SIM" --cli-binary-format raw-in-base64-out \
+        --payload '{"create_topic_only": true}' --cli-read-timeout 0 /tmp/topic.json > /dev/null
+      cat /tmp/topic.json; echo
+
+      echo "2. Kafka trigger of $SCORING:"
+      aws lambda list-event-source-mappings --function-name "$SCORING" \
+        --query "EventSourceMappings[].{State:State,LastResult:LastProcessingResult,Pollers:ProvisionedPollerConfig.MinimumPollers}" \
+        --output table
+
+      echo "3. Sending $PAYMENT_COUNT payments at $PAYMENT_RATE per second..."
+      START_MS=$(($(date +%s) * 1000))
+      aws lambda invoke --function-name "$SIM" --cli-binary-format raw-in-base64-out \
+        --payload "{\"count\": $PAYMENT_COUNT, \"rate\": $PAYMENT_RATE}" --cli-read-timeout 0 \
+        /tmp/report.json --query FunctionError --output text > /tmp/error.txt
+      cat /tmp/report.json; echo
+      grep -q None /tmp/error.txt || { echo "The simulator failed (see its log)."; exit 1; }
+      RUN_ID=$(grep -o '"run_id": *"[^"]*"' /tmp/report.json | cut -d'"' -f4)
+      SENT=$(grep -o '"sent": *[0-9]*' /tmp/report.json | grep -o '[0-9]*$')
+
+      echo "4. Waiting for the scoring Lambda to decide run $RUN_ID (up to 5 minutes)..."
+      for i in $(seq 1 30); do
+        aws logs filter-log-events --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
+          --filter-pattern "\"p-$RUN_ID-\" \"decision\"" --query "events[].message" --output text \
+          > /tmp/decisions.txt
+        DONE=$(grep -o '"decision": "[A-Z]*"' /tmp/decisions.txt | wc -l || true)
+        echo "   decided $DONE of $SENT"
+        [ "$DONE" -ge "$SENT" ] && break
+        sleep 10
+      done
+      echo "Run $RUN_ID:"
+      for d in APPROVE REVIEW BLOCK; do
+        echo "   $d: $(grep -o "\"decision\": \"$d\"" /tmp/decisions.txt | wc -l)"
+      done
+      [ "$DONE" -ge "$SENT" ] || { echo "Not all payments were decided yet; check the dashboard and the trigger state above."; exit 1; }

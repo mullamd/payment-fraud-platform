@@ -189,4 +189,21 @@ python src/scripts/live_feed.py                             # watch decisions li
 
 **Rehearsal without AWS** (the same 1,000 payments, scored locally): 922 approved, 43 review, 35 blocked; all 78 injected fraud payments flagged and no normal payment flagged. That shows the rules match the simulator's patterns, not real-world accuracy.
 
+### Running a demo session (dev, about $1 per hour)
+
+All buttons are manual jobs on the latest `main` pipeline (Build → Pipelines). Nothing runs, and nothing costs, until you click.
+
+| Step | Job | Takes | What happens |
+|---|---|---|---|
+| 1 | ▶ `deploy:fraud-streaming:dev` | 5-10 min | Kafka cluster (about $0.75 per hour from now) |
+| 2 | ▶ `deploy:fraud-processing:dev` | 3-5 min | Looks up the newest image and the brokers (printed in the log), creates both Lambdas, the Kafka trigger and the dashboard, then creates the topic `payments.raw` |
+| 3 | `python src/scripts/live_feed.py` on your computer, and the dashboard `pfp-dev-fraud-live` | | Watch decisions arrive |
+| 4 | ▶ `send-payments:dev` | about 2 min | Sends 1,000 payments at 15 per second (change with `PAYMENT_COUNT`, `PAYMENT_RATE`), waits for the scoring Lambda and prints this run's APPROVE / REVIEW / BLOCK counts. Repeat as often as you like |
+| 5 | ■ `destroy:fraud-processing:dev` | 10-20 min | Removes the Lambdas, trigger and dashboard. Slow because AWS removes the Lambdas' network interfaces in the background (no cost while it waits) |
+| 6 | ■ `destroy:fraud-streaming:dev` | 5-10 min | Removes Kafka: costs stop |
+
+Decisions stay in DynamoDB and S3 (`fraud-data`, always on, about $0 idle), so they can be queried with Athena after the session.
+
+**Order matters.** Deploy Kafka before processing, and destroy processing before Kafka. A new session always starts with both destroyed: the trigger points at one cluster, and a new cluster would mean replacing it, which the pipeline's safety check stops.
+
 **Safety limits:** at most 100 payments per second (a demo, not a load test); the sender creates `payments.raw` (6 partitions) if it is missing, because MSK Serverless does not create topics automatically. The live feed shows card IDs, amounts, country and category, never the free-text merchant name.
