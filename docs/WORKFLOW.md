@@ -202,6 +202,8 @@ All buttons are manual jobs on the latest `main` pipeline (Build → Pipelines).
 | 5 | ■ `destroy:fraud-processing:dev` | 10-20 min | Removes the Lambdas, trigger and dashboard. Slow because AWS removes the Lambdas' network interfaces in the background (no cost while it waits) |
 | 6 | ■ `destroy:fraud-streaming:dev` | 5-10 min | Removes Kafka: costs stop |
 
+**First live run (2026-12-11):** 1,000 payments in 66.6 seconds; 922 approved, 43 review, 35 blocked, exactly as in the rehearsal below; 1,000 decisions in DynamoDB, the same counts from Athena; the whole session took about 50 minutes and cost about $1.
+
 Decisions stay in DynamoDB and S3 (`fraud-data`, always on, about $0 idle), so they can be queried with Athena after the session.
 
 **Order matters.** Deploy Kafka before processing, and destroy processing before Kafka. A new session always starts with both destroyed: the trigger points at one cluster, and a new cluster would mean replacing it, which the pipeline's safety check stops.

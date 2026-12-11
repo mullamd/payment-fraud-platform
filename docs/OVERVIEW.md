@@ -11,8 +11,8 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 | Purpose | Portfolio project: event-driven fraud detection, AI investigation, banking-style delivery |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v2`), permissions boundary, this team's own pipeline roles (`pfp-bootstrap-fraud`), and this repository's first stack, `fraud-base` (KMS key, ECR, security groups, scoring role), deployed in dev by the fraud team's own role; `fraud-streaming` (MSK Serverless) proven in dev and deleted again: it runs only while testing; the fraud rules, simulator and scoring Lambda image (in ECR, built by the pipeline) |
-| Next | Step 17: `fraud-data` (DynamoDB, S3, Athena), the scoring and simulator Lambdas, and the live feed: the first scored payment (MVP) |
+| Built so far | AWS foundation: GitLab OIDC access, safe deploy pipeline, network with endpoints, shared CI templates (`ci-v2`), permissions boundary, this team's own pipeline roles (`pfp-bootstrap-fraud`), and this repository's first stack, `fraud-base` (KMS key, ECR, security groups, scoring role), deployed in dev by the fraud team's own role; `fraud-streaming` (MSK Serverless) proven in dev and deleted again: it runs only while testing; the fraud rules, simulator and scoring Lambda image (in ECR, built by the pipeline); `fraud-data` (DynamoDB, S3, Athena, always on) and `fraud-processing` (scoring Lambda with its Kafka trigger, simulator Lambda, dashboard, on demand). **MVP proven on 2026-12-11:** 1,000 payments sent from a pipeline button, scored in about a minute (922 approve, 43 review, 35 block), saved and queried with Athena, then the on-demand stacks destroyed |
+| Next | Step 18: the risk analytics portal on EKS (`risk-analytics-portal`) |
 
 ---
 
@@ -229,7 +229,7 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Step 14: `fraud-base` (KMS, ECR, security groups, scoring role), deployed in dev | Done |
 | Step 15: `fraud-streaming` (MSK Serverless, on demand): ▶ deploy, ■ destroy; proven in dev, then deleted | Done |
 | Step 16: backend code: fraud rules, simulator, scoring handler (27 tests); scoring image built by the pipeline, scan clean | Done |
-| Step 17: `fraud-data` (tables, S3, Athena, scoring Lambda): first scored payment (MVP) | Next |
+| Step 17: `fraud-data` and `fraud-processing`; live demo of 1,000 payments end to end (MVP), run with pipeline buttons ([runbook](WORKFLOW.md#running-a-demo-session-dev-about-1-per-hour)) | Done |
 | After the MVP: investigation agent, observability, portal `infra/` (EKS) and risk analytics portal | Planned |
 
 Step-by-step infrastructure progress: [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#progress).
