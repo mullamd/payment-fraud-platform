@@ -1,2 +1,4 @@
-# Runtime packages for the scoring Lambda image only (boto3 is already in the Lambda base image).
+# Runtime packages for the fraud backend image only (boto3/botocore are in the Lambda base image).
+# kafka-python: the simulator Lambda's Kafka sender (IAM sign-in via botocore, built in).
 pydantic>=2.8,<3
+kafka-python>=3,<4
