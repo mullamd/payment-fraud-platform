@@ -6,7 +6,8 @@ import json
 import pytest
 
 import handler as scoring
-from pfp.profiles import ProfileStore
+from pfp.profiles import DynamoProfileStore, ProfileStore
+from pfp.storage import DecisionWriter
 from tests.conftest import T0, make_payment
 
 
@@ -33,7 +34,9 @@ def msk_event(records: list[dict]) -> dict:
 
 @pytest.fixture(autouse=True)
 def fresh_store(monkeypatch):
+    """Each test starts like a new Lambda instance with no AWS configured."""
     monkeypatch.setattr(scoring, "STORE", ProfileStore())
+    monkeypatch.setattr(scoring, "WRITER", None)
 
 
 def test_scores_every_record_in_the_batch():
@@ -79,3 +82,49 @@ def test_sample_event_used_by_the_image_smoke_test():
     result = scoring.handler(json.loads(sample.read_text()))
     assert len(result["decisions"]) == 3
     assert len(result["rejected"]) == 1
+
+
+def test_without_aws_settings_nothing_is_saved(monkeypatch):
+    for var in ("PROFILES_TABLE", "DECISIONS_TABLE", "DATALAKE_BUCKET"):
+        monkeypatch.delenv(var, raising=False)
+    assert isinstance(scoring.build_store(), ProfileStore)
+    assert DecisionWriter.from_env() is None
+    result = scoring.handler(
+        msk_event([kafka_record(make_payment().model_dump_json().encode(), 0)])
+    )
+    assert result["saved"] == []
+
+
+def test_with_aws_settings_profiles_and_decisions_are_saved(monkeypatch, aws):
+    monkeypatch.setenv("PROFILES_TABLE", "pfp-test-fraud-profiles")
+    monkeypatch.setenv("DECISIONS_TABLE", "pfp-test-fraud-decisions")
+    monkeypatch.setenv("DATALAKE_BUCKET", aws["bucket"])
+    monkeypatch.setattr(scoring, "STORE", scoring.build_store())
+    monkeypatch.setattr(scoring, "WRITER", DecisionWriter.from_env())
+    assert isinstance(scoring.STORE, DynamoProfileStore)
+
+    records = [
+        kafka_record(make_payment(n=i, minutes=i * 180).model_dump_json().encode(), i)
+        for i in range(3)
+    ]
+    records.append(kafka_record(b"not json", 3))
+    result = scoring.handler(msk_event(records))
+
+    assert len(result["saved"]) == 1 and result["saved"][0].startswith("decisions/dt=")
+    assert aws["decisions"].scan()["Count"] == 3  # the rejected record is not saved
+    profile = aws["profiles"].get_item(Key={"card_id": "card-1"})["Item"]
+    assert profile["payment_count"] == 3
+
+
+def test_a_failed_save_fails_the_batch(monkeypatch, aws):
+    monkeypatch.setattr(
+        scoring, "WRITER", DecisionWriter(aws["decisions"], aws["s3"], "bucket-that-does-not-exist")
+    )
+    with pytest.raises(Exception, match="NoSuchBucket"):
+        scoring.handler(msk_event([kafka_record(make_payment().model_dump_json().encode(), 0)]))
+
+
+def test_a_record_without_kafka_position_is_still_scored():
+    record = kafka_record(make_payment().model_dump_json().encode(), 0)
+    del record["partition"], record["offset"]
+    assert scoring.handler(msk_event([record]))["summary"]["APPROVE"] == 1

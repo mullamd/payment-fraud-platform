@@ -36,3 +36,55 @@ def store_with_history() -> ProfileStore:
     for i in range(4):
         score_payment(make_payment(n=i, minutes=-180 * (4 - i)), store, now=T0)
     return store
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    """Fake DynamoDB tables and S3 bucket (moto), shaped like the fraud-data stack."""
+    # Plain imports, not importorskip: if moto is missing, these tests must fail, not skip.
+    import boto3
+    import moto
+
+    for var, value in {
+        "AWS_ACCESS_KEY_ID": "testing",
+        "AWS_SECRET_ACCESS_KEY": "testing",
+        "AWS_SESSION_TOKEN": "testing",
+        "AWS_DEFAULT_REGION": "us-east-1",
+    }.items():
+        monkeypatch.setenv(var, value)
+    with moto.mock_aws():
+        ddb = boto3.resource("dynamodb")
+        decisions = ddb.create_table(
+            TableName="pfp-test-fraud-decisions",
+            BillingMode="PAY_PER_REQUEST",
+            KeySchema=[{"AttributeName": "payment_id", "KeyType": "HASH"}],
+            AttributeDefinitions=[
+                {"AttributeName": "payment_id", "AttributeType": "S"},
+                {"AttributeName": "card_id", "AttributeType": "S"},
+                {"AttributeName": "decided_at", "AttributeType": "S"},
+            ],
+            GlobalSecondaryIndexes=[
+                {
+                    "IndexName": "card-decided",
+                    "KeySchema": [
+                        {"AttributeName": "card_id", "KeyType": "HASH"},
+                        {"AttributeName": "decided_at", "KeyType": "RANGE"},
+                    ],
+                    "Projection": {"ProjectionType": "ALL"},
+                }
+            ],
+        )
+        profiles = ddb.create_table(
+            TableName="pfp-test-fraud-profiles",
+            BillingMode="PAY_PER_REQUEST",
+            KeySchema=[{"AttributeName": "card_id", "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": "card_id", "AttributeType": "S"}],
+        )
+        s3 = boto3.client("s3")
+        s3.create_bucket(Bucket="pfp-test-fraud-datalake")
+        yield {
+            "decisions": decisions,
+            "profiles": profiles,
+            "s3": s3,
+            "bucket": "pfp-test-fraud-datalake",
+        }
