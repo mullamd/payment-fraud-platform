@@ -2,13 +2,13 @@ name: fraud-base
 version: 1.0.0
 description: >-
   The fraud team's foundation: KMS key for fraud data, ECR repository for the
-  scoring image, security groups for the scoring Lambda and MSK, and the scoring
-  Lambda's IAM role capped by the permissions boundary.
+  backend image, security groups for the scoring and simulator Lambdas and MSK, and
+  the two Lambdas' IAM roles, capped by the permissions boundary.
 owner: fraud-team
 template: template.yaml
 
 depends_on: [network (cloudformation-infra), pfp-bootstrap-fraud (permissions boundary, pipeline roles)]
-used_by: [fraud-streaming, fraud-data]
+used_by: [fraud-streaming, fraud-data, fraud-processing]
 
 parameters:
   ProjectName: Project prefix (default pfp)
@@ -24,10 +24,12 @@ ssm_parameters:
   - /<ProjectName>/<Environment>/fraud-base/sg/scoring
   - /<ProjectName>/<Environment>/fraud-base/sg/msk
   - /<ProjectName>/<Environment>/fraud-base/iam/scoring-role-arn
+  - /<ProjectName>/<Environment>/fraud-base/sg/simulator
+  - /<ProjectName>/<Environment>/fraud-base/iam/simulator-role-arn
 
 cost:
   kms_key: "about $1 per month (deleted 7 days after the stack is destroyed)"
-  everything_else: "$0 (empty ECR repository, security groups, IAM role, SSM parameters)"
+  everything_else: "$0 (ECR images about $0.10 per GB-month, security groups, IAM roles, SSM parameters)"
 
 stack_name: <ProjectName>-<Environment>-fraud-base
 
