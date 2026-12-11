@@ -4,4 +4,5 @@
 !src/pfp/**
 !services/scoring/handler.py
 !services/scoring/requirements.txt
+!services/simulator/simulator_handler.py
 **/__pycache__

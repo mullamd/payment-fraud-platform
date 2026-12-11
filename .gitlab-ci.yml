@@ -125,7 +125,8 @@ test:unit:
 
 # ------------------------------------------------------------------- build
 
-# Scoring Lambda container image (services/scoring/Dockerfile).
+# Fraud backend container image (services/scoring/Dockerfile): one image, two functions,
+# the scoring Lambda (default command) and the simulator Lambda (simulator_handler.handler).
 # Merge requests: build and smoke-test only, no AWS access.
 # main: the same, then sign in with OIDC and push to ECR pfp-dev-fraud-scoring, tagged
 # with the commit SHA. Tags are immutable, so every image maps to exactly one commit;
@@ -176,6 +177,21 @@ test:unit:
       test "$(jq '.rejected | length' /tmp/out.json)" = "1"
       echo "Smoke test passed: 3 payments scored, 1 broken record rejected"
     - docker rm -f scoring > /dev/null
+    # Same image as the simulator Lambda (other command), in dry-run mode: builds 3 payments
+    # and "sends" them to memory, so no Kafka is needed.
+    - docker run -d --name simulator -p 9001:8080 "$IMAGE" simulator_handler.handler
+    - |
+      for i in $(seq 1 30); do
+        curl -sf -o /tmp/sim.json -X POST -d '{"count": 3, "rate": 100, "dry_run": true}' \
+          http://docker:9001/2015-03-31/functions/function/invocations && break
+        sleep 1
+      done
+      [ -s /tmp/sim.json ] || { echo "No answer from the simulator"; docker logs simulator; exit 1; }
+      jq -c '.' /tmp/sim.json
+      test "$(jq '.sent' /tmp/sim.json)" = "3"
+      test "$(jq '.dry_run' /tmp/sim.json)" = "true"
+      echo "Smoke test passed: simulator built and sent 3 payments (dry run)"
+    - docker rm -f simulator > /dev/null
     - |
       if [ "$PUSH" = "true" ]; then
         aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO_URI%%/*}"
@@ -191,6 +207,7 @@ build:scoring-image:
       changes: &scoring-image-files
         - src/**/*
         - services/scoring/**/*
+        - services/simulator/**/*
         - .dockerignore
 
 build:scoring-image:dev:

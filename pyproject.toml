@@ -17,10 +17,10 @@ ignore = ["S311"]  # random is fine for synthetic test data, not used for securi
 "tests/**" = ["S101"]  # assert is how pytest tests
 
 [tool.ruff.lint.isort]
-known-first-party = ["pfp", "handler", "tests"]
+known-first-party = ["pfp", "handler", "simulator_handler", "tests"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "services/scoring", "."]
+pythonpath = ["src", "services/scoring", "services/simulator", "."]
 testpaths = ["tests"]
 addopts = "-ra"
 

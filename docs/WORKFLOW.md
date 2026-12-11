@@ -88,9 +88,11 @@ flowchart TD
 
 ### How the scoring image is built
 
+One image, two Lambda functions: the **scoring** Lambda uses the image's default command (`handler.handler`); the **simulator** Lambda uses the same image with the command `simulator_handler.handler`. One build, one scan and one version to track for both.
+
 ```mermaid
 flowchart LR
-  MR["Merge request<br/>changes src/ or services/scoring/"] --> B1["build:scoring-image<br/>docker build + smoke test<br/>(no AWS access)"]
+  MR["Merge request<br/>changes src/ or services/"] --> B1["build:scoring-image<br/>docker build + smoke test<br/>(no AWS access)"]
   MAIN["Merge to main"] --> B2["build:scoring-image:dev<br/>OIDC sign-in"]
   B2 --> CHK{"image for this<br/>commit in ECR?"}
   CHK -- yes --> SKIP["skip"]
@@ -103,8 +105,8 @@ flowchart LR
 | Detail | Choice |
 |---|---|
 | Base image | `public.ecr.aws/lambda/python:3.12`, AWS's official Lambda image (runtime and `boto3` included) |
-| Contents | `pydantic`, `src/pfp/`, `services/scoring/handler.py` only; `.dockerignore` is an allow-list, so tests, docs and secrets can never enter the image |
-| Smoke test | The base image's runtime emulator answers Lambda calls inside the container; the job sends `services/scoring/sample-event.json` (3 payments, 1 broken record) and requires 3 decisions and 1 rejection. A unit test runs the same file, so the numbers can't drift |
+| Contents | `pydantic`, `kafka-python` (the simulator's sender), `src/pfp/`, the two entry points `handler.py` and `simulator_handler.py` only; `.dockerignore` is an allow-list, so tests, docs and secrets can never enter the image |
+| Smoke test | The base image's runtime emulator answers Lambda calls inside the container; the job sends `services/scoring/sample-event.json` (3 payments, 1 broken record) and requires 3 decisions and 1 rejection. A unit test runs the same file, so the numbers can't drift. Then the same image is started with the simulator command in dry-run mode (`{"count": 3, "rate": 100, "dry_run": true}`) and must report 3 payments sent, without Kafka |
 | Tag | Full commit SHA. The repository has immutable tags, so an image always maps to one commit; a rerun for the same commit skips |
 | Repository | Read from SSM `/pfp/dev/fraud-base/ecr/fraud-scoring`, not hard-coded |
 | Permissions | The fraud deploy role may push and pull only `pfp-<env>-fraud-*` repositories; it cannot delete images or repositories, or push to another team's repository (checked with the policy simulator) |
