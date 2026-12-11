@@ -136,6 +136,8 @@ Resources:
           ignore_checks: [W1030]   # VpcId is an SSM parameter path, resolved to the real ID by CloudFormation
     Properties:
       GroupName: !Sub "${ProjectName}-${Environment}-${AppName}-msk-sg"
+      # The description is out of date (the simulator and the Kafka trigger are allowed too, see
+      # the rules below), but changing a group's description replaces the group, so it stays.
       GroupDescription: MSK brokers, Kafka with IAM authentication from the scoring Lambda only
       VpcId: !Ref VpcId
       SecurityGroupIngress:
@@ -151,6 +153,55 @@ Resources:
         - {Key: Environment, Value: !Ref Environment}
         - {Key: Owner, Value: !Ref Owner}
         - {Key: ManagedBy, Value: CloudFormation}
+
+  # Simulator Lambda (demo payments): may only reach Kafka. Its single outbound rule
+  # replaces the default allow-all, so it cannot call anything else.
+  SimulatorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # VpcId is an SSM parameter path, resolved to the real ID by CloudFormation
+    Properties:
+      GroupName: !Sub "${ProjectName}-${Environment}-${AppName}-simulator-sg"
+      GroupDescription: Simulator Lambda (private subnets), outbound to Kafka only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 9098
+          ToPort: 9098
+          DestinationSecurityGroupId: !Ref MskSecurityGroup
+          Description: Kafka (IAM auth, TLS) to the MSK brokers only
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectName}-${Environment}-${AppName}-simulator-sg"}
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # Separate rule resources (not inline), because the two groups refer to each other.
+  MskFromSimulator:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref MskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9098
+      ToPort: 9098
+      SourceSecurityGroupId: !Ref SimulatorSecurityGroup
+      Description: Kafka (IAM auth, TLS) from the simulator Lambda
+
+  # The Lambda Kafka trigger's pollers connect from network interfaces that use the
+  # cluster's own security group, so the group must accept its own members.
+  MskFromItself:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref MskSecurityGroup
+      IpProtocol: tcp
+      FromPort: 9098
+      ToPort: 9098
+      SourceSecurityGroupId: !Ref MskSecurityGroup
+      Description: Kafka (IAM auth, TLS) from the Lambda Kafka trigger's pollers
 
   # --------------------------------------------------------- scoring Lambda role
   # Created with the permissions boundary (required by the execution role).
@@ -203,20 +254,25 @@ Resources:
                   - kafka-cluster:DescribeClusterDynamicConfiguration
                   - kafka-cluster:DescribeTopic
                   - kafka-cluster:ReadData
-                  - kafka-cluster:WriteData
                   - kafka-cluster:DescribeGroup
                   - kafka-cluster:AlterGroup
                   - kafka:DescribeClusterV2
-                  - kafka:GetBootstrapBrokers
                 Resource:
                   - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:cluster/${ProjectName}-${Environment}-${AppName}-*/*"
                   - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:topic/${ProjectName}-${Environment}-${AppName}-*/*"
                   - !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:group/${ProjectName}-${Environment}-${AppName}-*/*"
+              # The Kafka trigger looks up the brokers with this role. The action has no
+              # resource type in IAM, so it can only be granted on "*" (read-only).
+              - Sid: FindKafkaBrokers
+                Effect: Allow
+                Action: kafka:GetBootstrapBrokers
+                Resource: "*"
               - Sid: WriteDecisions
                 Effect: Allow
                 Action:
                   - dynamodb:GetItem
                   - dynamodb:PutItem
+                  - dynamodb:BatchWriteItem  # decisions are saved one batch at a time
                   - dynamodb:UpdateItem
                   - dynamodb:Query
                 Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectName}-${Environment}-${AppName}-*"
@@ -239,6 +295,69 @@ Resources:
                   - ssm:GetParameters
                   - ssm:GetParametersByPath
                 Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Environment}/*"
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  # ------------------------------------------------------- simulator Lambda role
+  # Kafka write-only, on the payments.raw topic only. No DynamoDB, S3, KMS or reads.
+  SimulatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-${AppName}-simulator-role"
+      Description: Simulator Lambda - sends demo payments to the payments.raw Kafka topic.
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: simulator
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Environment}-${AppName}-*"
+              - Sid: RunInPrivateSubnets
+                Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                Resource: "*"
+              - Sid: ConnectToKafka
+                Effect: Allow
+                Action:
+                  - kafka-cluster:Connect
+                  - kafka-cluster:DescribeCluster
+                  - kafka-cluster:WriteDataIdempotently  # producer retries without duplicates
+                Resource: !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:cluster/${ProjectName}-${Environment}-${AppName}-*/*"
+              - Sid: WritePaymentsTopicOnly
+                Effect: Allow
+                Action:
+                  - kafka-cluster:CreateTopic
+                  - kafka-cluster:DescribeTopic
+                  - kafka-cluster:WriteData
+                Resource: !Sub "arn:${AWS::Partition}:kafka:${AWS::Region}:${AWS::AccountId}:topic/${ProjectName}-${Environment}-${AppName}-*/*/payments.raw"
       Tags:
         - {Key: App, Value: !Ref AppName}
         - {Key: Project, Value: !Ref ProjectName}
@@ -292,6 +411,24 @@ Resources:
       Description: IAM role of the scoring Lambda
       Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
 
+  SimulatorSecurityGroupParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/sg/simulator"
+      Type: String
+      Value: !Ref SimulatorSecurityGroup
+      Description: Security group of the simulator Lambda
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
+  SimulatorRoleArnParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${ProjectName}/${Environment}/${AppName}-base/iam/simulator-role-arn"
+      Type: String
+      Value: !GetAtt SimulatorRole.Arn
+      Description: IAM role of the simulator Lambda
+      Tags: {Project: !Ref ProjectName, Environment: !Ref Environment, App: !Ref AppName, ManagedBy: CloudFormation}
+
 Outputs:
   KeyArn:
     Description: Fraud KMS key
@@ -308,3 +445,9 @@ Outputs:
   ScoringRoleArn:
     Description: IAM role of the scoring Lambda
     Value: !GetAtt ScoringRole.Arn
+  SimulatorSecurityGroupId:
+    Description: Security group of the simulator Lambda
+    Value: !Ref SimulatorSecurityGroup
+  SimulatorRoleArn:
+    Description: IAM role of the simulator Lambda
+    Value: !GetAtt SimulatorRole.Arn
