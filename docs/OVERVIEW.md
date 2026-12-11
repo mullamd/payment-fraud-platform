@@ -120,7 +120,7 @@ flowchart TB
 | Stores results | Database and data lake | **DynamoDB + S3** (`fraud-data`) |
 | Shows analysts | Case management tool | **Live feed, dashboard, portal** |
 
-**Sending payments for a demo:** the simulator runs **inside AWS** as a small Lambda, because Kafka is in private subnets with no internet route and accepts only approved security groups. A pipeline button (`PAYMENT_COUNT=1000`, `PAYMENT_RATE=15` per second) sends 1,000 payments over about a minute while the live feed shows each decision as it is made. (Built in Step 17.)
+**Sending payments for a demo:** the simulator runs **inside AWS** as a small Lambda, because Kafka is in private subnets with no internet route and accepts only approved security groups. A pipeline button (`PAYMENT_COUNT=1000`, `PAYMENT_RATE=15` per second) sends 1,000 payments over about a minute while the live feed shows each decision as it is made. How it works: [WORKFLOW.md section 9](WORKFLOW.md#9-live-demo-sending-payments-and-watching-decisions).
 
 ### The full journey of one payment
 

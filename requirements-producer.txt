@@ -1,0 +1,4 @@
+# Kafka sender for the simulator (src/pfp/producer.py). Not needed by the scoring image or the
+# unit tests. IAM sign-in to MSK (AWS_MSK_IAM) is built into kafka-python 3 and uses botocore,
+# which the Lambda base image already has.
+kafka-python>=3,<4
