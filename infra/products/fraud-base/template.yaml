@@ -201,7 +201,7 @@ Resources:
       FromPort: 9098
       ToPort: 9098
       SourceSecurityGroupId: !Ref MskSecurityGroup
-      Description: Kafka (IAM auth, TLS) from the Lambda Kafka trigger's pollers
+      Description: Kafka (IAM auth, TLS) from the pollers of the Lambda Kafka trigger
 
   # --------------------------------------------------------- scoring Lambda role
   # Created with the permissions boundary (required by the execution role).
