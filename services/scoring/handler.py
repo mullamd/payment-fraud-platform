@@ -82,7 +82,13 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
         logger.info(
             json.dumps(
                 {
+                    # One line per decision, read by src/scripts/live_feed.py. No merchant
+                    # name: it is free text from the payment (untrusted).
                     "payment_id": decision.payment_id,
+                    "card_id": decision.card_id,
+                    "amount": decision.amount,
+                    "country": decision.country,
+                    "category": decision.merchant_category,
                     "decision": decision.decision,
                     "risk_score": decision.risk_score,
                     "rules": [h.rule for h in decision.rules_fired],

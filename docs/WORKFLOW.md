@@ -162,3 +162,29 @@ The portal is deployed with Helm from the `risk-analytics-portal` repository (`h
 - Pipeline variables allowed for Maintainers only (needed for `CONFIRM_DESTROY` and `ALLOW_DESTRUCTIVE_CHANGES`).
 - Separate OIDC deploy and execution roles **per repository**, defined in the `cloudformation-infra` bootstrap: each may change only its own stacks (`pfp-*-fraud-*` here), may create IAM roles only if they carry the permissions boundary, and cannot change its own permissions. Splitting them further per environment (a dev role that cannot touch prod) is the production next step.
 - CI/CD runs on a GitLab Runner on the developer machine (Docker executor) to avoid shared-runner minute limits.
+
+## 9. Live demo: sending payments and watching decisions
+
+Two programs, both in this repository:
+
+| Program | Runs where | What it does |
+|---|---|---|
+| `src/pfp/producer.py` (sender) | Inside the VPC: the simulator Lambda (Step 17c), because MSK has no public access | Sends simulated payments to `payments.raw` at a fixed rate; key = `card_id`; IAM sign-in on port 9098 |
+| `src/scripts/live_feed.py` | Your computer | Follows the scoring Lambda's CloudWatch logs and prints each decision with its reasons, plus running totals |
+
+```text
+python -m pfp.producer --count 1000 --rate 15 --dry-run     # preview on a laptop: prints, sends nothing
+python src/scripts/live_feed.py                             # watch decisions live (Ctrl+C to stop)
+```
+
+```text
+14:32:07  APPROVE  0.00  card-r1211143000-1017      $64.12  US  grocery       -
+14:32:07  BLOCK    0.95  card-r1211143000-1042   $1,840.22  US  crypto        amount_spike, new_device, high_risk_merchant
+--- 214 scored: 198 approved, 9 review, 7 blocked, 0 rejected | latency p50 84 ms, max 310 ms ---
+```
+
+**How a live run works.** The rules need realistic gaps between a card's payments (five payments in ten minutes is suspicious), so the simulator builds days of card activity (each card pays every few hours) and the sender replays it in about a minute, shifted so the last payment is now. 1,000 payments at 15 per second take about 67 seconds and replay about 2.7 days of activity. Each run gets its own run ID (for example `r1211143000`) in every card and payment ID, so it never mixes with the profiles and decisions of earlier runs.
+
+**Rehearsal without AWS** (the same 1,000 payments, scored locally): 922 approved, 43 review, 35 blocked; all 78 injected fraud payments flagged and no normal payment flagged. That shows the rules match the simulator's patterns, not real-world accuracy.
+
+**Safety limits:** at most 100 payments per second (a demo, not a load test); the sender creates `payments.raw` (6 partitions) if it is missing, because MSK Serverless does not create topics automatically. The live feed shows card IDs, amounts, country and category, never the free-text merchant name.

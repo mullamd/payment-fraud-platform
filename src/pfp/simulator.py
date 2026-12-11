@@ -9,7 +9,7 @@ every few hours. Fraud is injected at a small rate, after a card has some histor
 
 Run locally (prints one JSON payment per line):
     python -m pfp.simulator --count 20 --seed 7
-Sending to Kafka is added in Step 17.
+Sending to Kafka: pfp.producer, which uses live_payments() below.
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ class Simulator:
     cards: int = 100
     fraud_rate: float = 0.03
     start: datetime = field(default_factory=lambda: datetime(2026, 1, 5, 8, 0, tzinfo=UTC))
+    run_id: str = ""  # when set, card, customer and payment IDs include it (see live_payments)
 
     def __post_init__(self) -> None:
         self.rng = random.Random(self.seed)
@@ -65,9 +66,10 @@ class Simulator:
 
     def _new_card(self, i: int) -> Card:
         rng = self.rng
+        tag = f"{self.run_id}-" if self.run_id else ""
         return Card(
-            card_id=f"card-{1000 + i}",
-            customer_id=f"cust-{1000 + i}",
+            card_id=f"card-{tag}{1000 + i}",
+            customer_id=f"cust-{tag}{1000 + i}",
             home_country=rng.choice(HOME_COUNTRIES),
             typical_amount=round(rng.uniform(15, 120), 2),
             devices=[f"dev-{rng.randrange(16**4):04x}" for _ in range(rng.choice((1, 2)))],
@@ -87,7 +89,7 @@ class Simulator:
         card.payments += 1
         card.last_time = when
         return Payment(
-            payment_id=f"p-{self.seed}-{self._counter:07d}",
+            payment_id=f"p-{self.run_id or self.seed}-{self._counter:07d}",
             card_id=card.card_id,
             customer_id=card.customer_id,
             amount=round(max(1.0, amount), 2),
@@ -172,6 +174,30 @@ class Simulator:
             if len(out) >= count:
                 return out
         return out
+
+
+def live_payments(
+    count: int,
+    run_id: str,
+    now: datetime,
+    seed: int = 7,
+    cards: int = 100,
+    fraud_rate: float = 0.03,
+) -> list[tuple[Payment, str | None]]:
+    """Payments for a live run: fresh IDs, and a timeline that ends now.
+
+    The simulated timeline covers days (each card pays every few hours), because the rules need
+    realistic gaps: sending every card's payments seconds apart would trip the velocity rule on
+    all of them. A live run replays those days in about a minute, shifted so the last payment
+    is `now`. The run ID keeps each run's cards and payments apart from earlier runs, whose
+    profiles and decisions are already in DynamoDB.
+    """
+    sim = Simulator(seed=seed, cards=cards, fraud_rate=fraud_rate, run_id=run_id)
+    items = sim.take(count)
+    if not items:
+        return []
+    shift = now - max(p.timestamp for p, _ in items)
+    return [(p.model_copy(update={"timestamp": p.timestamp + shift}), label) for p, label in items]
 
 
 def main(argv: list[str] | None = None) -> int:
