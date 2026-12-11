@@ -17,7 +17,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from pfp.models import Decision, Payment, RuleHit
-from pfp.profiles import Profile, ProfileStore
+from pfp.profiles import Profile, Store
 
 RULES_VERSION = "1.0"
 
@@ -99,7 +99,7 @@ def decide(risk: float) -> str:
 
 def score_payment(
     payment: Payment,
-    store: ProfileStore,
+    store: Store,
     received_at: datetime | None = None,
     now: datetime | None = None,
 ) -> Decision:
