@@ -1,0 +1,14 @@
+[
+  {"ParameterKey": "Environment", "ParameterValue": "prod"},
+  {"ParameterKey": "Owner", "ParameterValue": "md-mulla"},
+  {"ParameterKey": "PrivateSubnetIds", "ParameterValue": "/pfp/prod/network/private-subnet-ids"},
+  {"ParameterKey": "ImageRepositoryUri", "ParameterValue": "/pfp/prod/fraud-base/ecr/fraud-scoring"},
+  {"ParameterKey": "ScoringRoleArn", "ParameterValue": "/pfp/prod/fraud-base/iam/scoring-role-arn"},
+  {"ParameterKey": "ScoringSecurityGroupId", "ParameterValue": "/pfp/prod/fraud-base/sg/scoring"},
+  {"ParameterKey": "SimulatorRoleArn", "ParameterValue": "/pfp/prod/fraud-base/iam/simulator-role-arn"},
+  {"ParameterKey": "SimulatorSecurityGroupId", "ParameterValue": "/pfp/prod/fraud-base/sg/simulator"},
+  {"ParameterKey": "ClusterArn", "ParameterValue": "/pfp/prod/fraud-streaming/msk/cluster-arn"},
+  {"ParameterKey": "ProfilesTable", "ParameterValue": "/pfp/prod/fraud-data/dynamodb/profiles-table"},
+  {"ParameterKey": "DecisionsTable", "ParameterValue": "/pfp/prod/fraud-data/dynamodb/decisions-table"},
+  {"ParameterKey": "DatalakeBucket", "ParameterValue": "/pfp/prod/fraud-data/s3/datalake-bucket"}
+]

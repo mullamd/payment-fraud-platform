@@ -1,0 +1,43 @@
+name: fraud-processing
+version: 1.0.0
+description: >-
+  The running fraud system: scoring Lambda with its Kafka trigger (payments.raw,
+  provisioned mode, 1 poller), simulator Lambda for demo payments, log groups,
+  decision counts from the logs and a live dashboard. Both Lambdas run the same image.
+owner: fraud-team
+template: template.yaml
+
+depends_on:
+  - network (cloudformation-infra; private subnets, DynamoDB and S3 gateway endpoints)
+  - pfp-bootstrap-fraud (execution role may create functions, triggers and their tags)
+  - fraud-base (image repository, roles, security groups)
+  - fraud-streaming (the Kafka cluster; must be running)
+  - fraud-data (tables and bucket the decisions are saved to)
+used_by: [send-payments demo job, src/scripts/live_feed.py]
+
+parameters:
+  ProjectName: Project prefix (default pfp)
+  Environment: dev | preprod | prod
+  AppName: fraud (fixed)
+  Owner: Owner tag value
+  ImageTag: full commit SHA of the image; the deploy job picks the newest (or IMAGE_TAG)
+  BootstrapServers: this session's Kafka brokers; the deploy job looks them up
+  "PrivateSubnetIds, ImageRepositoryUri, ScoringRoleArn, ScoringSecurityGroupId, SimulatorRoleArn, SimulatorSecurityGroupId, ClusterArn, ProfilesTable, DecisionsTable, DatalakeBucket": SSM paths in infra/environments/<env>/fraud-processing.json
+  BatchSize: most payments per scoring call (default 100)
+  LogRetentionDays: days to keep the Lambda logs (default 7)
+
+ssm_parameters: []   # nothing reads from this stack; names are fixed (pfp-<env>-fraud-scoring, -simulator)
+
+lifetime: on-demand (deploy after fraud-streaming for a demo session; destroy it first)
+
+cost:
+  trigger_poller: "about $0.19 per hour (provisioned mode, 1 poller)"
+  lambda: "pennies per demo (about 1,000 calls of under a second)"
+  logs_and_metrics: "pennies (logs kept 7 days, 4 custom metrics for the hours they exist)"
+  dashboard: "$0 (first 3 dashboards are free)"
+
+stack_name: <ProjectName>-<Environment>-fraud-processing
+
+environments:
+  supported: [dev, preprod, prod]
+  parameter_file: infra/environments/<Environment>/fraud-processing.json

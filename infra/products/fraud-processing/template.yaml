@@ -1,0 +1,308 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fraud-processing: the running fraud system. The scoring Lambda with its Kafka
+  trigger (payments.raw, provisioned mode, 1 poller), the simulator Lambda that
+  sends demo payments, their log groups (7 days), decision counts from the logs
+  and a live dashboard. ON DEMAND, together with fraud-streaming: deployed for a
+  demo session and destroyed afterwards. Both Lambdas run the same image.
+
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        # cfn-lint reads the SSM paths in the parameter files as the values themselves
+        - E2900
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "Naming"}
+        Parameters: [ProjectName, Environment, AppName, Owner]
+      - Label: {default: "Set by the deploy job for each session"}
+        Parameters: [ImageTag, BootstrapServers]
+      - Label: {default: "From other stacks (SSM)"}
+        Parameters:
+          - PrivateSubnetIds
+          - ImageRepositoryUri
+          - ScoringRoleArn
+          - ScoringSecurityGroupId
+          - SimulatorRoleArn
+          - SimulatorSecurityGroupId
+          - ClusterArn
+          - ProfilesTable
+          - DecisionsTable
+          - DatalakeBucket
+      - Label: {default: "Settings"}
+        Parameters: [BatchSize, LogRetentionDays]
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: pfp
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Project prefix for names and SSM paths.
+  Environment:
+    Type: String
+    AllowedValues: [dev, preprod, prod]
+    Description: Deployment environment.
+  AppName:
+    Type: String
+    Default: fraud
+    AllowedValues: [fraud]
+    Description: Application name; the pipeline roles only allow pfp-<env>-fraud-* names.
+  Owner:
+    Type: String
+    Description: Owner tag value.
+  ImageTag:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{40}$"
+    Description: Image tag (the full commit SHA) in the fraud ECR repository. Set by the deploy job.
+  BootstrapServers:
+    Type: String
+    AllowedPattern: "^[a-z0-9.-]+:9098(,[a-z0-9.-]+:9098)*$"
+    Description: >-
+      Kafka broker addresses (IAM port 9098) of this session's cluster, for the simulator.
+      CloudFormation cannot read them from MSK Serverless, so the deploy job looks them up.
+  PrivateSubnetIds:
+    Type: AWS::SSM::Parameter::Value<List<String>>
+    Description: SSM path of the private subnet IDs (network product).
+  ImageRepositoryUri:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the fraud ECR repository URI (fraud-base).
+  ScoringRoleArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the scoring Lambda role (fraud-base).
+  ScoringSecurityGroupId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the scoring Lambda security group (fraud-base).
+  SimulatorRoleArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the simulator Lambda role (fraud-base).
+  SimulatorSecurityGroupId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the simulator Lambda security group (fraud-base).
+  ClusterArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the MSK cluster ARN (fraud-streaming; must be deployed first).
+  ProfilesTable:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the card profiles table name (fraud-data).
+  DecisionsTable:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the decisions table name (fraud-data).
+  DatalakeBucket:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the data lake bucket name (fraud-data).
+  BatchSize:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    MaxValue: 1000
+    Description: Most payments per scoring Lambda call.
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30]
+    Description: Days to keep the Lambda logs.
+
+Resources:
+  # ---------------------------------------------------------------- log groups
+  # Created by the stack (not by Lambda on first use), so they have a retention period
+  # and are deleted with the stack.
+  ScoringLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${Environment}-${AppName}-scoring"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+
+  SimulatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${Environment}-${AppName}-simulator"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+
+  # ----------------------------------------------------------- scoring Lambda
+  # Scores each batch from Kafka and saves the decisions to DynamoDB and S3. The private
+  # subnets have no internet; DynamoDB and S3 are reached through the network's gateway
+  # endpoints, and Kafka through the MSK security group.
+  ScoringFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ScoringLogGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM paths, resolved at deploy time
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${Environment}-${AppName}-scoring"
+      Description: Scores payments from Kafka (payments.raw) and saves the decisions.
+      PackageType: Image
+      Code:
+        ImageUri: !Sub "${ImageRepositoryUri}:${ImageTag}"
+      Role: !Ref ScoringRoleArn
+      MemorySize: 512
+      Timeout: 60
+      VpcConfig:
+        SubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupIds: [!Ref ScoringSecurityGroupId]
+      Environment:
+        Variables:
+          PROFILES_TABLE: !Ref ProfilesTable
+          DECISIONS_TABLE: !Ref DecisionsTable
+          DATALAKE_BUCKET: !Ref DatalakeBucket
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Lifetime, Value: on-demand}
+
+  # The Kafka trigger (event source mapping). Provisioned mode: one poller that is always
+  # ready (about $0.185 per hour) and works from the private subnets without extra VPC
+  # endpoints. Its pollers connect with the cluster's security group, which accepts
+  # itself on 9098 (fraud-base). Starts at the oldest message, so payments sent before
+  # the trigger is ready are still scored. No Tags property: CloudFormation adds its own.
+  PaymentsTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM path, resolved at deploy time
+    Properties:
+      FunctionName: !Ref ScoringFunction
+      EventSourceArn: !Ref ClusterArn
+      Topics: [payments.raw]
+      StartingPosition: TRIM_HORIZON
+      BatchSize: !Ref BatchSize
+      MaximumBatchingWindowInSeconds: 1
+      AmazonManagedKafkaEventSourceConfig:
+        ConsumerGroupId: !Sub "${ProjectName}-${Environment}-${AppName}-scoring"
+      ProvisionedPollerConfig:
+        MinimumPollers: 1
+        MaximumPollers: 1
+
+  # --------------------------------------------------------- simulator Lambda
+  # Same image, other command. Sends demo payments to payments.raw; started by the
+  # pipeline's send-payments button. Kafka write-only (its role and security group).
+  SimulatorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: SimulatorLogGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM paths, resolved at deploy time
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${Environment}-${AppName}-simulator"
+      Description: Sends demo payments to Kafka (payments.raw).
+      PackageType: Image
+      Code:
+        ImageUri: !Sub "${ImageRepositoryUri}:${ImageTag}"
+      ImageConfig:
+        Command: [simulator_handler.handler]
+      Role: !Ref SimulatorRoleArn
+      MemorySize: 256
+      Timeout: 660            # the handler refuses runs longer than 600 seconds
+      VpcConfig:
+        SubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupIds: [!Ref SimulatorSecurityGroupId]
+      Environment:
+        Variables:
+          BOOTSTRAP_SERVERS: !Ref BootstrapServers
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+        - {Key: Lifetime, Value: on-demand}
+
+  # ----------------------------------------------- decision counts from the logs
+  # The scoring Lambda logs one JSON line per decision; these count them per minute.
+  # The patterns were checked with "aws logs test-metric-filter" on sample lines.
+  ApproveCount:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ScoringLogGroup
+      FilterPattern: '"\"decision\": \"APPROVE\""'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "${ProjectName}/${Environment}/${AppName}", MetricName: Approve, MetricValue: "1", Unit: Count}
+
+  ReviewCount:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ScoringLogGroup
+      FilterPattern: '"\"decision\": \"REVIEW\""'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "${ProjectName}/${Environment}/${AppName}", MetricName: Review, MetricValue: "1", Unit: Count}
+
+  BlockCount:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ScoringLogGroup
+      FilterPattern: '"\"decision\": \"BLOCK\""'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "${ProjectName}/${Environment}/${AppName}", MetricName: Block, MetricValue: "1", Unit: Count}
+
+  RejectedCount:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ScoringLogGroup
+      FilterPattern: '"\"rejected\": {"'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "${ProjectName}/${Environment}/${AppName}", MetricName: Rejected, MetricValue: "1", Unit: Count}
+
+  # ------------------------------------------------------------- live dashboard
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${ProjectName}-${Environment}-${AppName}-live"
+      DashboardBody: !Sub
+        - |
+          {
+            "start": "-PT1H",
+            "periodOverride": "inherit",
+            "widgets": [
+              {"type": "text", "x": 0, "y": 0, "width": 24, "height": 2,
+               "properties": {"markdown": "## Fraud detection, live (${Environment})\nPayments flow: simulator Lambda, Kafka topic payments.raw, scoring Lambda, DynamoDB and S3. Counts come from the scoring Lambda's logs."}},
+              {"type": "metric", "x": 0, "y": 2, "width": 12, "height": 7,
+               "properties": {"title": "Decisions per minute", "view": "timeSeries", "stacked": true, "region": "${AWS::Region}", "stat": "Sum", "period": 60,
+                 "metrics": [["${Namespace}", "Approve", {"color": "#2ca02c"}], ["${Namespace}", "Review", {"color": "#ff7f0e"}], ["${Namespace}", "Block", {"color": "#d62728"}]]}},
+              {"type": "metric", "x": 12, "y": 2, "width": 12, "height": 7,
+               "properties": {"title": "Decisions in the period shown", "view": "singleValue", "setPeriodToTimeRange": true, "region": "${AWS::Region}", "stat": "Sum",
+                 "metrics": [["${Namespace}", "Approve"], ["${Namespace}", "Review"], ["${Namespace}", "Block"], ["${Namespace}", "Rejected"]]}},
+              {"type": "metric", "x": 0, "y": 9, "width": 8, "height": 6,
+               "properties": {"title": "Scoring Lambda time per batch (ms)", "view": "timeSeries", "region": "${AWS::Region}", "period": 60,
+                 "metrics": [["AWS/Lambda", "Duration", "FunctionName", "${Scoring}", {"stat": "Average"}], ["AWS/Lambda", "Duration", "FunctionName", "${Scoring}", {"stat": "Maximum"}]]}},
+              {"type": "metric", "x": 8, "y": 9, "width": 8, "height": 6,
+               "properties": {"title": "Batches and errors", "view": "timeSeries", "region": "${AWS::Region}", "stat": "Sum", "period": 60,
+                 "metrics": [["AWS/Lambda", "Invocations", "FunctionName", "${Scoring}"], ["AWS/Lambda", "Errors", "FunctionName", "${Scoring}", {"color": "#d62728"}], ["${Namespace}", "Rejected"]]}},
+              {"type": "metric", "x": 16, "y": 9, "width": 8, "height": 6,
+               "properties": {"title": "Kafka lag (payments waiting)", "view": "timeSeries", "region": "${AWS::Region}", "period": 60,
+                 "metrics": [[{"expression": "SEARCH('Namespace=\"AWS/Lambda\" MetricName=\"OffsetLag\" ${Scoring}', 'Maximum', 60)", "id": "lag", "label": "OffsetLag"}]]}}
+            ]
+          }
+        - Namespace: !Sub "${ProjectName}/${Environment}/${AppName}"
+          Scoring: !Ref ScoringFunction
+
+Outputs:
+  ScoringFunctionName:
+    Description: Scoring Lambda
+    Value: !Ref ScoringFunction
+  SimulatorFunctionName:
+    Description: Simulator Lambda (invoked by the send-payments job)
+    Value: !Ref SimulatorFunction
+  TriggerId:
+    Description: Kafka trigger (event source mapping) ID
+    Value: !Ref PaymentsTrigger
+  ImageTag:
+    Description: Image both Lambdas run
+    Value: !Ref ImageTag
+  DashboardUrl:
+    Description: Live dashboard
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${ProjectName}-${Environment}-${AppName}-live"

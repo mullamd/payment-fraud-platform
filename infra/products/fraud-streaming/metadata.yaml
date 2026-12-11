@@ -7,7 +7,7 @@ owner: fraud-team
 template: template.yaml
 
 depends_on: [network (cloudformation-infra), fraud-base (MSK security group)]
-used_by: [fraud-data (scoring Lambda Kafka trigger), transaction simulator]
+used_by: [fraud-processing (scoring Lambda Kafka trigger, simulator Lambda)]
 
 parameters:
   ProjectName: Project prefix (default pfp)
