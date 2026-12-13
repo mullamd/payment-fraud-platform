@@ -1,0 +1,9 @@
+[
+  {"ParameterKey": "Environment", "ParameterValue": "dev"},
+  {"ParameterKey": "Owner", "ParameterValue": "md-mulla"},
+  {"ParameterKey": "ImageRepositoryUri", "ParameterValue": "/pfp/dev/fraud-base/ecr/fraud-scoring"},
+  {"ParameterKey": "DecisionsTable", "ParameterValue": "/pfp/dev/fraud-data/dynamodb/decisions-table"},
+  {"ParameterKey": "ProfilesTable", "ParameterValue": "/pfp/dev/fraud-data/dynamodb/profiles-table"},
+  {"ParameterKey": "FraudKeyArn", "ParameterValue": "/pfp/dev/fraud-base/kms/key-arn"},
+  {"ParameterKey": "FoundationModelId", "ParameterValue": "anthropic.claude-haiku-4-5-20251001-v1:0"}
+]
