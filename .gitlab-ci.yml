@@ -126,8 +126,9 @@ test:unit:
 
 # ------------------------------------------------------------------- build
 
-# Fraud backend container image (services/scoring/Dockerfile): one image, two functions,
-# the scoring Lambda (default command) and the simulator Lambda (simulator_handler.handler).
+# Fraud backend container image (services/scoring/Dockerfile): one image, three functions:
+# the scoring Lambda (default command), the simulator Lambda (simulator_handler.handler)
+# and the investigation agent Lambda (agent_handler.handler).
 # Merge requests: build and smoke-test only, no AWS access.
 # main: the same, then sign in with OIDC and push to ECR pfp-dev-fraud-scoring, tagged
 # with the commit SHA. Tags are immutable, so every image maps to exactly one commit;
@@ -193,6 +194,14 @@ test:unit:
       test "$(jq '.dry_run' /tmp/sim.json)" = "true"
       echo "Smoke test passed: simulator built and sent 3 payments (dry run)"
     - docker rm -f simulator > /dev/null
+    # The agent needs DynamoDB and Bedrock to run, so this only checks that its code is in the
+    # image, loads, and that the image's own boto3 knows the Bedrock Converse API. The unit
+    # tests cover what it does.
+    - >
+      docker run --rm --entrypoint python "$IMAGE" -c
+      "import agent_handler, boto3;
+      boto3.client('bedrock-runtime', region_name='us-east-1').converse;
+      print('Smoke test passed: the agent loads')"
     - |
       if [ "$PUSH" = "true" ]; then
         aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO_URI%%/*}"
@@ -209,6 +218,7 @@ build:scoring-image:
         - src/**/*
         - services/scoring/**/*
         - services/simulator/**/*
+        - services/agent/**/*
         - .dockerignore
 
 build:scoring-image:dev:
@@ -337,7 +347,86 @@ destroy:fraud-processing:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud
 destroy:fraud-processing:preprod: {extends: .destroy-preprod, variables: {PRODUCT: fraud-processing}}
 destroy:fraud-processing:prod: {extends: .destroy-prod, variables: {PRODUCT: fraud-processing}}
 
+# fraud-agent: the AI investigation agent (Lambda and its role). About $0 when idle: nothing
+# starts it by itself. The dev deploy is manual, because it needs an image that contains the
+# agent and model access in Amazon Bedrock. CAPABILITY_NAMED_IAM: it creates pfp-<env>-fraud-agent-role.
+# The image tag (newest in ECR, or IMAGE_TAG if set) is added to a copy of the parameter file.
+.fraud-agent-deploy:
+  variables:
+    PRODUCT: fraud-agent
+    CAPABILITIES: CAPABILITY_NAMED_IAM
+  script:
+    - |
+      REPO_URI=$(aws ssm get-parameter --name "/pfp/$TARGET_ENV/fraud-base/ecr/fraud-scoring" \
+        --query Parameter.Value --output text)
+      if [ -z "${IMAGE_TAG:-}" ]; then
+        IMAGE_TAG=$(aws ecr describe-images --repository-name "${REPO_URI##*/}" \
+          --query "sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]" --output text)
+      fi
+      if ! echo "$IMAGE_TAG" | grep -Eq '^[0-9a-f]{40}$'; then
+        echo "No usable image in ${REPO_URI##*/} (found: $IMAGE_TAG). Push one first (build job on main)."
+        exit 1
+      fi
+      echo "Image: ${REPO_URI##*/}:$IMAGE_TAG"
+      tr -d '\r' < "$PARAMETER_FILE" | sed '$d' | sed '$ s/}$/},/' > /tmp/fraud-agent.json
+      printf '  {"ParameterKey": "ImageTag", "ParameterValue": "%s"}\n]\n' "$IMAGE_TAG" >> /tmp/fraud-agent.json
+      export PARAMETER_FILE=/tmp/fraud-agent.json
+    - !reference [.cfn-deploy, script]
+
+deploy:fraud-agent:dev:
+  extends: [.deploy-dev, .fraud-agent-deploy]
+  rules: *on-demand
+# No data in this stack (reports are kept in fraud-data), so dev destroy is one click.
+destroy:fraud-agent:dev: {extends: .destroy-dev, variables: {PRODUCT: fraud-agent, REQUIRE_CONFIRMATION: "false"}}
+
 # ----------------------------------------------------------------------- demo
+
+# ▶ Let the AI agent investigate waiting REVIEW and BLOCK payments (dev only; manual).
+# Costs about 1 to 3 cents per payment. Set these when running the job to change them:
+#   CASE_LIMIT   how many, riskiest first (the stack's MaxCases is the upper limit)
+#   PAYMENT_ID   one payment instead; also retries a FAILED one
+# The log shows verdicts and token counts; the reports themselves are in DynamoDB.
+investigate:dev:
+  stage: demo
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  needs: []
+  interruptible: false
+  cache: []
+  resource_group: pfp-dev-fraud-agent    # one run at a time
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: https://gitlab.com
+  variables:
+    GIT_STRATEGY: none
+    TARGET_ENV: dev
+    CASE_LIMIT: "3"
+    PAYMENT_ID: ""
+    AWS_MAX_ATTEMPTS: "1"                # never start (and pay for) the same run twice
+  rules: *on-demand
+  before_script:
+    - !reference [.cfn-deploy, before_script]
+  script:
+    - |
+      AGENT="pfp-$TARGET_ENV-fraud-agent"
+      aws lambda get-function-configuration --function-name "$AGENT" --query State --output text > /dev/null 2>&1 \
+        || { echo "The agent is not deployed in $TARGET_ENV. Run deploy:fraud-agent:$TARGET_ENV first."; exit 1; }
+      if [ -n "$PAYMENT_ID" ]; then
+        echo "$PAYMENT_ID" | grep -Eq '^[A-Za-z0-9-]{1,64}$' || { echo "PAYMENT_ID is not valid."; exit 1; }
+        PAYLOAD="{\"payment_id\": \"$PAYMENT_ID\"}"
+      else
+        echo "$CASE_LIMIT" | grep -Eq '^[1-9][0-9]?$' || { echo "CASE_LIMIT must be a number from 1 to 99."; exit 1; }
+        PAYLOAD="{\"limit\": $CASE_LIMIT}"
+      fi
+      echo "Asking the agent: $PAYLOAD"
+      ERROR=$(aws lambda invoke --function-name "$AGENT" --cli-binary-format raw-in-base64-out \
+        --payload "$PAYLOAD" --cli-read-timeout 0 /tmp/result.json --query FunctionError --output text)
+      sed 's/}, {/},\n{/g' /tmp/result.json; echo
+      [ "$ERROR" = "None" ] || { echo "The agent failed (see its log, /aws/lambda/$AGENT)."; exit 1; }
+      for s in COMPLETED FAILED SKIPPED; do
+        echo "$s: $(grep -o "\"status\": \"$s\"" /tmp/result.json | wc -l)"
+      done
 
 # ▶ Send demo payments through the running system (dev only; manual).
 # Set PAYMENT_COUNT / PAYMENT_RATE when running the job to change the defaults.

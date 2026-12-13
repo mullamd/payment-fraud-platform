@@ -1,0 +1,231 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  fraud-agent: the AI investigation agent. A Lambda that asks Claude on Amazon Bedrock
+  to investigate REVIEW and BLOCK payments with read-only tools, and saves a report on
+  each payment for a human analyst. Its role can read the two fraud tables, change only
+  the report and its status, and use one model. Runs only when someone starts it
+  (pipeline job investigate:dev), so it costs about $0 when idle.
+
+Metadata:
+  cfn-lint:
+    config:
+      ignore_checks:
+        # cfn-lint reads the SSM paths in the parameter files as the values themselves
+        - E2900
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "Naming"}
+        Parameters: [ProjectName, Environment, AppName, Owner]
+      - Label: {default: "Set by the deploy job"}
+        Parameters: [ImageTag]
+      - Label: {default: "From other stacks (SSM)"}
+        Parameters:
+          - ImageRepositoryUri
+          - DecisionsTable
+          - ProfilesTable
+          - FraudKeyArn
+          - PermissionsBoundaryArn
+      - Label: {default: "Settings"}
+        Parameters: [FoundationModelId, MaxCases, LogRetentionDays]
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: pfp
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Project prefix for names and SSM paths.
+  Environment:
+    Type: String
+    AllowedValues: [dev, preprod, prod]
+    Description: Deployment environment.
+  AppName:
+    Type: String
+    Default: fraud
+    AllowedValues: [fraud]
+    Description: Application name; the pipeline roles only allow pfp-<env>-fraud-* names.
+  Owner:
+    Type: String
+    Description: Owner tag value.
+  ImageTag:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{40}$"
+    Description: Image tag (the full commit SHA) in the fraud ECR repository. Set by the deploy job.
+  ImageRepositoryUri:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the fraud ECR repository URI (fraud-base).
+  DecisionsTable:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the decisions table name (fraud-data).
+  ProfilesTable:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the card profiles table name (fraud-data).
+  FraudKeyArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: SSM path of the fraud KMS key ARN (fraud-base).
+  PermissionsBoundaryArn:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /pfp/shared/bootstrap/permissions-boundary-arn
+    Description: SSM path of the permissions boundary every application role must carry.
+  FoundationModelId:
+    Type: String
+    AllowedPattern: "^anthropic\\.claude-[a-z0-9.:-]+$"
+    Description: >-
+      Bedrock model ID without a region prefix. The agent calls it through the US
+      inference profile (us.<model>), which may run the request in any US region AWS
+      lists for it.
+  MaxCases:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 25
+    Description: Cost limit - most payments investigated per run.
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30]
+    Description: Days to keep the Lambda logs.
+
+Resources:
+  # ---------------------------------------------------------------- agent role
+  # The agent's real safety limit: whatever Claude asks for, this role can't do more.
+  AgentRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM paths, resolved at deploy time
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-${AppName}-agent-role"
+      Description: Investigation agent - reads fraud data, writes only its own report.
+      PermissionsBoundary: !Ref PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ProjectName}-${Environment}-${AppName}-agent:*"
+              - Sid: ReadDecisions
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan   # finds the waiting cases
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DecisionsTable}"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DecisionsTable}/index/card-decided"
+              - Sid: ReadProfiles
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProfilesTable}"
+              # An update that names any other attribute (decision, amount...) is denied.
+              - Sid: WriteOnlyTheReport
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DecisionsTable}"
+                Condition:
+                  ForAllValues:StringEquals:
+                    dynamodb:Attributes: [payment_id, investigation, investigation_status]
+                  "Null":
+                    dynamodb:Attributes: "false"
+                  StringEqualsIfExists:
+                    dynamodb:ReturnValues: NONE   # an update can't be used to read the item
+              - Sid: UseTheFraudKeyThroughDynamoDb
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:Encrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: !Ref FraudKeyArn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+              - Sid: AskOneModel
+                Effect: Allow
+                Action: bedrock:InvokeModel   # also covers the Converse API
+                Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.${FoundationModelId}"
+              # The profile passes the request to the model in one of its regions. Only
+              # through that profile: calling the model directly is denied.
+              - Sid: AskOneModelThroughTheProfile
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/${FoundationModelId}"
+                Condition:
+                  StringEquals:
+                    bedrock:InferenceProfileArn: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.${FoundationModelId}"
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+
+  # ---------------------------------------------------------------- agent Lambda
+  AgentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-${Environment}-${AppName}-agent"
+      RetentionInDays: !Ref LogRetentionDays
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+
+  # Same image as the scoring Lambda, other command. Not in the VPC: it only calls
+  # DynamoDB and Bedrock over HTTPS with its role, so it needs no paid endpoints.
+  # No trigger: it runs only when someone starts it.
+  AgentFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: AgentLogGroup
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]   # SSM paths, resolved at deploy time
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${Environment}-${AppName}-agent"
+      Description: AI agent that investigates REVIEW and BLOCK payments and writes a report.
+      PackageType: Image
+      Code:
+        ImageUri: !Sub "${ImageRepositoryUri}:${ImageTag}"
+      ImageConfig:
+        Command: [agent_handler.handler]
+      Role: !GetAtt AgentRole.Arn
+      MemorySize: 512
+      Timeout: 600
+      Environment:
+        Variables:
+          DECISIONS_TABLE: !Ref DecisionsTable
+          PROFILES_TABLE: !Ref ProfilesTable
+          MODEL_ID: !Sub "us.${FoundationModelId}"
+          MAX_CASES: !Ref MaxCases
+      Tags:
+        - {Key: App, Value: !Ref AppName}
+        - {Key: Project, Value: !Ref ProjectName}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: Owner, Value: !Ref Owner}
+
+Outputs:
+  AgentFunctionName:
+    Description: The agent Lambda; started by the pipeline job investigate
+    Value: !Ref AgentFunction
+  AgentRoleArn:
+    Description: The agent's role
+    Value: !GetAtt AgentRole.Arn
+  ModelId:
+    Description: The Bedrock inference profile the agent uses
+    Value: !Sub "us.${FoundationModelId}"

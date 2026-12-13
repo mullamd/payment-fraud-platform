@@ -1,0 +1,42 @@
+name: fraud-agent
+version: 1.0.0
+description: >-
+  The AI investigation agent: a Lambda that asks Claude on Amazon Bedrock to investigate
+  REVIEW and BLOCK payments with read-only tools and saves a report on each payment.
+  The agent recommends; a person decides.
+owner: fraud-team
+template: template.yaml
+
+depends_on:
+  - pfp-bootstrap-fraud (execution role, permissions boundary)
+  - fraud-base (image repository, KMS key)
+  - fraud-data (decisions and profiles tables)
+  - model access in Amazon Bedrock for FoundationModelId (once per account, by an administrator)
+used_by: [investigate pipeline job, risk-analytics-portal (shows the reports)]
+
+parameters:
+  ProjectName: Project prefix (default pfp)
+  Environment: dev | preprod | prod
+  AppName: fraud (fixed)
+  Owner: Owner tag value
+  ImageTag: full commit SHA of the image; the deploy job picks the newest (or IMAGE_TAG)
+  "ImageRepositoryUri, DecisionsTable, ProfilesTable, FraudKeyArn": SSM paths in infra/environments/<env>/fraud-agent.json
+  PermissionsBoundaryArn: SSM path of the boundary (default /pfp/shared/bootstrap/permissions-boundary-arn)
+  FoundationModelId: Bedrock model ID; called through the US inference profile (us.<model>)
+  MaxCases: cost limit, most payments per run (default 10)
+  LogRetentionDays: days to keep the Lambda logs (default 7)
+
+ssm_parameters: []   # nothing reads from this stack; the name is fixed (pfp-<env>-fraud-agent)
+
+lifetime: always on, about $0 when idle (nothing starts it by itself)
+
+cost:
+  idle: "$0"
+  per_report: "about 1 to 3 cents with Claude Haiku 4.5 (the first real one used 3,723 input and 1,115 output tokens)"
+  limit: "MaxCases per run, 60,000 tokens per payment"
+
+stack_name: <ProjectName>-<Environment>-fraud-agent
+
+environments:
+  supported: [dev]   # preprod and prod get a parameter file and jobs when they are needed
+  parameter_file: infra/environments/<Environment>/fraud-agent.json
