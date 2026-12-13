@@ -57,8 +57,9 @@ Written by the Scoring Lambda for every payment. DynamoDB keys: partition `payme
 | `decided_at` | string | `"2026-10-26T14:32:07.084Z"` | |
 | `latency_ms` | number | `84` | Kafka timestamp to decision |
 | `investigation_status` | string | `"PENDING"` | `NOT_REQUIRED` for `APPROVE`; otherwise `PENDING`, `COMPLETED`, `SKIPPED_CAP` or `FAILED` |
+| `investigation` | object | see section 4 | DynamoDB only (not in S3 or Kafka); added by the investigation agent |
 
-S3 layout: `s3://<data-lake>/decisions/dt=YYYY-MM-DD/<batch-id>.json`, partitioned by date for Athena. `dt` is the date of `decided_at` (UTC). Each file holds one Lambda batch as JSON lines: one decision per line, with exactly the fields above, which are the columns of the Glue table `decisions` (a unit test checks this). `<batch-id>` is a hash of the batch's Kafka positions, so a retried batch overwrites its own file instead of adding a duplicate; in DynamoDB a retry overwrites the item with the same `payment_id`.
+S3 layout: `s3://<data-lake>/decisions/dt=YYYY-MM-DD/<batch-id>.json`, partitioned by date for Athena. `dt` is the date of `decided_at` (UTC). Each file holds one Lambda batch as JSON lines: one decision per line, with exactly the fields above except `investigation`, which are the columns of the Glue table `decisions` (a unit test checks this). `<batch-id>` is a hash of the batch's Kafka positions, so a retried batch overwrites its own file instead of adding a duplicate; in DynamoDB a retry overwrites the item with the same `payment_id`.
 
 DynamoDB stores numbers as Number (`Decimal` in Python) and a missing `model_score` or `latency_ms` as NULL.
 
@@ -80,27 +81,26 @@ Written by the Scoring Lambda; partition key `card_id`.
 
 Only `APPROVE` payments update `avg_amount`, `known_devices`, `last_country`, `last_payment_at` and `payment_count`; every payment adds to `recent_payment_times`. A field with no value yet (for example `last_country` for a card that has had no approved payment) is left out of the item.
 
-## 4. Investigation (DynamoDB `investigations`)
+## 4. Investigation (DynamoDB `decisions`, field `investigation`)
 
-Written by the Fraud Investigation Agent; partition key `payment_id`.
+Written by the Fraud Investigation Agent on the payment's own decision item, so the portal can read it without another table or permission. `investigation_status` becomes `COMPLETED` (with a report) or `FAILED` (with `error` instead of the report fields). The agent changes these two fields only, and never replaces a finished report. A payment scored a second time is written again as a whole, which removes its report.
 
 | Field | Type | Example | Notes |
 |---|---|---|---|
 | `schema_version` | string | `"1.0"` | |
-| `payment_id` | string | `"p-7f3a9c"` | Links to the decision |
-| `card_id` | string | `"card-1042"` | |
 | `verdict` | string | `"LIKELY_FRAUD"` | `LIKELY_FRAUD`, `LIKELY_LEGIT` or `NEEDS_MORE_INFO` |
 | `confidence` | string | `"high"` | `low`, `medium` or `high` |
 | `summary` | string | `"Purchase from Romania 4 minutes after a US purchase..."` | Plain-language explanation |
-| `evidence` | list of objects | `[{"finding": "device used on 5 cards today", "source": "find_linked_entities"}]` | Each finding cites the tool it came from |
+| `evidence` | list of objects | `[{"finding": "device never used on this card", "source": "get_customer_profile"}]` | 1 to 8 findings; each cites a tool that was really called (checked in code) |
 | `recommended_actions` | list of strings | `["keep card blocked", "contact customer"]` | Recommendations only; the agent takes no action |
-| `tools_used` | list of objects | `[{"tool": "get_customer_profile", "args": {...}, "at": "..."}]` | Audit trail |
+| `tools_used` | list of objects | `[{"tool": "get_customer_profile", "at": "..."}]` | Audit trail |
 | `model_id` | string | Bedrock model identifier | |
 | `input_tokens`, `output_tokens` | number | `18450`, `1720` | Cost tracking |
 | `started_at`, `completed_at` | string | timestamps | |
-| `analyst_decision` | string | `"CONFIRMED_FRAUD"` | Written by the portal: `CONFIRMED_FRAUD`, `FALSE_POSITIVE` or empty until reviewed |
-| `analyst_id` | string | `"analyst-01"` | Written by the portal |
-| `analyst_notes` | string | free text | Written by the portal; untrusted text |
-| `reviewed_at` | string | timestamp | Written by the portal |
+| `error` | string | `"turn limit reached without a report"` | Only when the status is `FAILED` |
+| `analyst_decision` (planned) | string | `"CONFIRMED_FRAUD"` | Written by the portal: `CONFIRMED_FRAUD`, `FALSE_POSITIVE` or empty until reviewed |
+| `analyst_id` (planned) | string | `"analyst-01"` | Written by the portal |
+| `analyst_notes` (planned) | string | free text | Written by the portal; untrusted text |
+| `reviewed_at` (planned) | string | timestamp | Written by the portal |
 
-The portal may write **only** the `analyst_*` and `reviewed_at` fields. Everything else is owned by the agent.
+Planned: the portal may write **only** the `analyst_*` and `reviewed_at` fields. Everything else is owned by the agent.
