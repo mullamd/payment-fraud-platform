@@ -17,11 +17,14 @@ A learning guide for building this project from scratch. Each step explains **wh
 | 4 | First feature branch: project documentation | ✅ Done |
 | 5 | Starter CI/CD pipeline (`.gitlab-ci.yml`) | ✅ Done |
 | 6 | Merging in practice: rebase, squash, clean up | ✅ Done |
-| 7 | Project structure and dependencies | ⏳ Next |
-| 8 | Local Kafka and DynamoDB in Docker | |
-| 9 | Transaction simulator | |
-| 10 | Fraud rules engine and unit tests | |
-| 11+ | ML model, Lambdas, Streamlit, CloudFormation, full pipeline, promotion | |
+| 7 | Project structure and dependencies | ✅ Done |
+| 8 | Local Kafka and DynamoDB in Docker | Not needed: tests use stand-ins, and the rehearsal runs without Kafka |
+| 9 | Transaction simulator | ✅ Done |
+| 10 | Fraud rules engine and unit tests | ✅ Done |
+| 11+ | Lambdas, CloudFormation, pipelines, portal, AI agent | ✅ Done |
+| Later | ML model beside the rules | Planned |
+
+This guide covers steps 0 to 6, the GitLab basics. Everything after that, with the AWS steps 1 to 19, is in the [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md).
 
 ---
 
@@ -365,6 +368,6 @@ On the free tier, required approvals are not enforced and you can approve your o
 
 ---
 
-## Next: Step 7, project structure and dependencies
+## Next
 
-Folders for infrastructure, services, Helm, ML, local development, scripts and tests; `requirements.txt` and `requirements-dev.txt`; `pyproject.toml` for ruff and pytest; `.gitattributes` for consistent line endings.
+The AWS steps, from the first sign-in to the AI agent, continue in the [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md).

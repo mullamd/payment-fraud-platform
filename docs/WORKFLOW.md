@@ -2,6 +2,8 @@
 
 How a change moves from a developer's laptop to production.
 
+> **Built or planned?** Built: branches and merge requests, checks and tests, the three pipelines with OIDC, change sets with a safety check, approvals, images in ECR with a scan on push, and the demo jobs (section 9). **Planned:** the EventBridge security gate with Amazon Inspector (section 4), Lambda versions with a `live` alias (section 7), automatic verification after a deploy, and notification emails.
+
 ## 0. Three repositories, three pipelines
 
 Each team owns its own infrastructure and deploys it with its own pipeline. All three pipelines include the same shared CI templates from `cloudformation-infra/ci/` (pinned to a version such as `ci-v1`), so every repository plans, checks, approves and destroys CloudFormation stacks the same way.
@@ -80,7 +82,7 @@ flowchart TD
 |---|---|
 | `validate` | yamllint, cfn-lint on `infra/`, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
 | `infra` | This repository's stacks (`fraud-base`, `fraud-streaming`, `fraud-data`) with the shared CI templates: change set, safety check, approvals for preprod and prod; manual destroy jobs |
-| `build` | `docker build` for `fraud-scoring` (built) and `fraud-investigation-agent` (later); smoke test in the pipeline; push to ECR tagged with the full commit SHA; ECR scans on push |
+| `build` | `docker build` for the one image `fraud-scoring` (scoring, simulator and investigation agent); smoke test in the pipeline; push to ECR tagged with the full commit SHA; ECR scans on push |
 | `deploy` | Read function names from SSM; `aws lambda update-function-code` + publish version + update `live` alias |
 | `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
 | `notify` | SNS email with result |
@@ -88,7 +90,7 @@ flowchart TD
 
 ### How the scoring image is built
 
-One image, two Lambda functions: the **scoring** Lambda uses the image's default command (`handler.handler`); the **simulator** Lambda uses the same image with the command `simulator_handler.handler`. One build, one scan and one version to track for both.
+One image, three Lambda functions: the **scoring** Lambda uses the image's default command (`handler.handler`); the **simulator** Lambda uses the command `simulator_handler.handler`, and the **investigation agent** uses `agent_handler.handler`. One build, one scan and one version to track for all three.
 
 ```mermaid
 flowchart LR
@@ -105,7 +107,7 @@ flowchart LR
 | Detail | Choice |
 |---|---|
 | Base image | `public.ecr.aws/lambda/python:3.12`, AWS's official Lambda image (runtime and `boto3` included) |
-| Contents | `pydantic`, `kafka-python` (the simulator's sender), `src/pfp/`, the two entry points `handler.py` and `simulator_handler.py` only; `.dockerignore` is an allow-list, so tests, docs and secrets can never enter the image |
+| Contents | `pydantic`, `kafka-python` (the simulator's sender), `src/pfp/`, the entry points `handler.py`, `simulator_handler.py` and `agent_handler.py` only; `.dockerignore` is an allow-list, so tests, docs and secrets can never enter the image |
 | Smoke test | The base image's runtime emulator answers Lambda calls inside the container; the job sends `services/scoring/sample-event.json` (3 payments, 1 broken record) and requires 3 decisions and 1 rejection. A unit test runs the same file, so the numbers can't drift. Then the same image is started with the simulator command in dry-run mode (`{"count": 3, "rate": 100, "dry_run": true}`) and must report 3 payments sent, without Kafka |
 | Tag | Full commit SHA. The repository has immutable tags, so an image always maps to one commit; a rerun for the same commit skips |
 | Repository | Read from SSM `/pfp/dev/fraud-base/ecr/fraud-scoring`, not hard-coded |
@@ -116,7 +118,7 @@ flowchart LR
 
 This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `infra` stage above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
-## 4. Security gate (EventBridge)
+## 4. Security gate (EventBridge, planned)
 
 1. A new image is pushed to ECR.
 2. Amazon Inspector scans it and emits a scan-complete event.
@@ -140,7 +142,9 @@ Images are built once on `main` and the **same image tag** is promoted through e
 
 Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
-## 7. Lambda deployment
+## 7. Lambda deployment (versions and alias planned)
+
+Today the manual deploy job passes the newest image to CloudFormation, which updates the function. The design for a running production system:
 
 ```bash
 FUNCTION=$(aws ssm get-parameter --name /pfp/$ENV/data/lambda/fraud-scoring --query Parameter.Value --output text)
@@ -150,9 +154,9 @@ VERSION=$(aws lambda publish-version --function-name "$FUNCTION" --query Version
 aws lambda update-alias --function-name "$FUNCTION" --name live --function-version "$VERSION"
 ```
 
-- Event sources (MSK, DynamoDB Streams) invoke the `live` alias, so traffic moves only when the alias moves.
+- Event sources invoke the `live` alias, so traffic moves only when the alias moves.
 - Rollback points the alias back to the previous version, which takes seconds.
-- The same steps deploy `fraud-investigation-agent`.
+- The same steps would deploy the investigation agent.
 
 The portal is deployed with Helm from the `risk-analytics-portal` repository (`helm upgrade --install ... --atomic --wait`).
 
@@ -205,6 +209,16 @@ All buttons are manual jobs on the latest `main` pipeline (Build → Pipelines).
 **First live run (2026-12-11):** 1,000 payments in 66.6 seconds; 922 approved, 43 review, 35 blocked, exactly as in the rehearsal below; 1,000 decisions in DynamoDB, the same counts from Athena; the whole session took about 50 minutes and cost about $1.
 
 Decisions stay in DynamoDB and S3 (`fraud-data`, always on, about $0 idle), so they can be queried with Athena after the session.
+
+### Running the investigation agent (dev, about 1 cent per payment)
+
+Works at any time: it needs neither Kafka nor EKS, only saved decisions.
+
+| Step | Job | What happens |
+|---|---|---|
+| 1 | ▶ `deploy:fraud-agent:dev` | Once, and again after the agent's code changes: puts the newest image on the Lambda |
+| 2 | ▶ `investigate:dev` | Investigates the 3 riskiest waiting payments (change with `CASE_LIMIT`, or choose one with `PAYMENT_ID`). The log starts with what was asked and ends with verdicts and token counts |
+| 3 | Open the portal | The reports are under **AI investigation reports** |
 
 **Order matters.** Deploy Kafka before processing, and destroy processing before Kafka. A new session always starts with both destroyed: the trigger points at one cluster, and a new cluster would mean replacing it, which the pipeline's safety check stops.
 
