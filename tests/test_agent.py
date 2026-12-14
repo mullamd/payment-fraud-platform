@@ -15,7 +15,7 @@ from botocore.validate import ParamValidator
 
 from pfp import agent
 from pfp.agent import CaseStore, Investigator, Report
-from pfp.models import Decision, RuleHit
+from pfp.models import Decision, RuleHit, to_utc_z
 from pfp.storage import to_dynamo_item
 from tests.conftest import make_payment
 
@@ -159,6 +159,26 @@ def test_activity_keeps_the_closest_payments(aws, store, case):
     assert activity[-1]["payment_id"] == "p-test-2"
 
 
+def test_later_activity_shows_a_card_testing_burst(aws, store):
+    """The first of several tiny payments looks harmless until you see the ones after it."""
+    add_decision(aws, 1, "APPROVE", 0, minutes=-60)
+    first = add_decision(aws, 2, "REVIEW", 0.4, amount=4.49, device_id="thief")
+    for i in range(3, 9):
+        add_decision(aws, i, minutes=i - 2, amount=3.0 + i / 10, device_id="thief")
+    add_decision(aws, 9, "APPROVE", 0, minutes=25 * 60)  # more than 24 hours later
+    add_decision(aws, 10, "BLOCK", minutes=1, card_id="card-2")
+    ask = says(use("get_later_activity"))
+    claude, _, _ = run(store, store.get_case(first), ask, REPORT)
+    later = json.loads(tool_results(claude.requests[1])[0]["content"][0]["text"])
+    assert [p["amount"] for p in later] == [3.3, 3.4, 3.5, 3.6, 3.7, 3.8]
+    assert {p["device_id"] for p in later} == {"thief"}
+
+
+def test_later_activity_is_empty_for_the_newest_payment(aws, store):
+    newest = add_decision(aws, 1)
+    assert store.later_activity(store.get_case(newest)) == []
+
+
 def test_a_card_without_a_profile_is_not_an_error(aws, store, case):
     aws["profiles"].delete_item(Key={"card_id": "card-1"})
     both = says(use("get_case"), use("get_customer_profile"))
@@ -168,6 +188,35 @@ def test_a_card_without_a_profile_is_not_an_error(aws, store, case):
 
 
 # ------------------------------------------------------------------ safety
+
+
+def test_the_profile_is_the_one_from_the_time_of_the_case(aws, store):
+    """Later payments, and other suspicious ones, must not change what Claude calls normal."""
+    add_decision(aws, 1, "APPROVE", 0, minutes=-30, amount=50.0, device_id="phone")
+    add_decision(aws, 2, "APPROVE", 0, minutes=-20, amount=100.0, device_id="laptop")
+    add_decision(aws, 3, "REVIEW", 0.4, minutes=-10, amount=900.0, device_id="thief")
+    flagged = add_decision(aws, 4, amount=3000.0, device_id="thief")
+    add_decision(aws, 5, "APPROVE", 0, minutes=5, amount=700.0, device_id="new-phone")
+    aws["profiles"].put_item(
+        Item={"card_id": "card-1", "home_country": "US", "avg_amount": 188, "payment_count": 3}
+    )
+    case = store.get_case(flagged)
+    claude, _, _ = run(store, case, says(use("get_customer_profile")), REPORT)
+    profile = json.loads(tool_results(claude.requests[1])[0]["content"][0]["text"])
+    assert profile == {
+        "home_country": "US",
+        "avg_amount": 60,  # 80% of 50 + 20% of 100, as the scoring Lambda computes it
+        "known_devices": ["phone", "laptop"],
+        "last_country": "US",
+        "last_payment_at": to_utc_z(make_payment(n=2, minutes=-20).timestamp),
+        "payment_count": 2,
+    }
+
+
+def test_a_card_with_nothing_approved_yet_has_no_average(aws, store):
+    flagged = add_decision(aws, 1)
+    aws["profiles"].put_item(Item={"card_id": "card-1", "home_country": "US", "avg_amount": 9})
+    assert "avg_amount" not in store.customer_profile(store.get_case(flagged))
 
 
 def test_tools_take_no_ids_so_claude_cannot_read_another_card(store, case):
