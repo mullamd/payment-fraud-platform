@@ -91,7 +91,7 @@ Written by the Fraud Investigation Agent on the payment's own decision item, so 
 | `verdict` | string | `"LIKELY_FRAUD"` | `LIKELY_FRAUD`, `LIKELY_LEGIT` or `NEEDS_MORE_INFO` |
 | `confidence` | string | `"high"` | `low`, `medium` or `high` |
 | `summary` | string | `"Purchase from Romania 4 minutes after a US purchase..."` | Plain-language explanation |
-| `evidence` | list of objects | `[{"finding": "device never used on this card", "source": "get_customer_profile"}]` | 1 to 8 findings; each cites a tool that was really called (checked in code) |
+| `evidence` | list of objects | `[{"finding": "device never used on this card", "source": "get_customer_profile"}]` | 1 to 8 findings; `source` is `get_case`, `get_customer_profile` (as it was at the time of the payment), `get_recent_activity` (before it) or `get_later_activity` (the 24 hours after it), and must be a tool that was really called (checked in code) |
 | `recommended_actions` | list of strings | `["keep card blocked", "contact customer"]` | Recommendations only; the agent takes no action |
 | `tools_used` | list of objects | `[{"tool": "get_customer_profile", "at": "..."}]` | Audit trail |
 | `model_id` | string | Bedrock model identifier | |
