@@ -17,11 +17,13 @@ Each infrastructure **product** is its own stack per environment, named `pfp-<en
 | Owner | Product | dev stack | Contents | Lifetime |
 |---|---|---|---|---|
 | Platform (`cloudformation-infra`) | network | `pfp-dev-network` | VPC, subnets, route tables, gateway and interface endpoints | Always on |
-| Fraud (this repository, `infra/`) | fraud-base | `pfp-dev-fraud-base` | KMS key, ECR repositories, IAM roles, security groups, Bedrock Guardrail | Always on |
-| Fraud | fraud-streaming | `pfp-dev-fraud-streaming` | MSK cluster | On demand |
-| Fraud | fraud-data | `pfp-dev-fraud-data` | DynamoDB tables, S3 data lake, Glue, Athena, scoring and agent Lambdas | Always on |
-| Fraud | fraud-observability (after the MVP) | `pfp-dev-fraud-observability` | SNS topics, EventBridge rules, alarms, dashboard | Always on |
-| Portal (`risk-analytics-portal`, `infra/`) | portal stacks | `pfp-dev-portal-…` | KMS key, ECR repository, pod role; EKS cluster and node group (on demand) | Mixed |
+| Fraud (this repository, `infra/`) | fraud-base | `pfp-dev-fraud-base` | KMS key, ECR repository, IAM roles, security groups | Always on |
+| Fraud | fraud-streaming | `pfp-dev-fraud-streaming` | MSK Serverless cluster | On demand |
+| Fraud | fraud-processing | `pfp-dev-fraud-processing` | Scoring and simulator Lambdas, Kafka trigger, live dashboard | On demand |
+| Fraud | fraud-data | `pfp-dev-fraud-data` | DynamoDB tables, S3 data lake, Glue, Athena | Always on |
+| Fraud | fraud-agent | `pfp-dev-fraud-agent` | Investigation agent Lambda and its role | Always on (about $0 idle) |
+| Fraud | fraud-observability (planned) | `pfp-dev-fraud-observability` | SNS topics, EventBridge rules, alarms, dashboard | Always on |
+| Portal (`risk-analytics-portal`, `infra/`) | portal stacks | `pfp-dev-portal-…` | ECR repository, pod role; EKS cluster and node group (on demand) | Mixed |
 
 The bootstrap stack (`pfp-bootstrap-gitlab-oidc`: pipeline roles and the permissions boundary) is shared by every environment.
 
@@ -37,7 +39,7 @@ Parameter files live next to their templates: `cloudformation-infra/environments
 
 | Setting | dev | preprod | prod |
 |---|---|---|---|
-| MSK brokers | 2 × `kafka.t3.small` | 3 × `kafka.m5.large` | 3 × `kafka.m5.large` |
+| MSK | Serverless, on demand | Serverless, on demand | Serverless (a busy system would compare provisioned brokers) |
 | EKS nodes (private subnets) | 1 | 2 (multi-AZ) | 2–4 (autoscaling) |
 | Interface VPC endpoints | 1 Availability Zone | 2 Availability Zones | 2 Availability Zones |
 | Lambda concurrency | Low | Production-like | Reserved |

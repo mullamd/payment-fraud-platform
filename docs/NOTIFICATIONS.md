@@ -1,5 +1,7 @@
 # Notifications, Verification and Rollback
 
+> **Planned, not built.** This is the design for a production system. Today the pipelines check the code and images before a deploy, CloudFormation and Helm undo failed changes by themselves, and a person looks at the result.
+
 Every deployment ends with an email to the team saying whether the application is working as expected.
 
 ## 1. Notification channels
@@ -36,7 +38,7 @@ deploy → verify:health → verify:e2e → verify:bake → notify
 |---|---|---|
 | MSK | Cluster state, topics | `ACTIVE`, all three topics exist |
 | Scoring Lambda | Function state, MSK trigger | `Active`, trigger `Enabled` |
-| Investigation Agent Lambda | Function state, DynamoDB Streams trigger | `Active`, trigger `Enabled` |
+| Investigation Agent Lambda | Function state, a dry run | `Active`, lists waiting cases |
 | DynamoDB | Table status | `ACTIVE` |
 | Streamlit on EKS | Pods, `/healthz` | All pods ready, HTTP 200 |
 | Bedrock | Test prompt | Valid response |

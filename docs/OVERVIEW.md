@@ -1,6 +1,6 @@
 # Project Overview
 
-A real-time payment fraud detection platform on AWS, shown in diagrams. Card payments stream through Kafka, are scored by fraud rules, and an analyst sees the decisions in a portal. An AI agent that investigates suspicious payments and a machine-learning model are planned and marked that way below. Details are in [ARCHITECTURE.md](ARCHITECTURE.md); every document is listed in the [docs index](README.md).
+A real-time payment fraud detection platform on AWS, shown in diagrams. Card payments stream through Kafka, are scored by fraud rules, an AI agent investigates the suspicious ones, and an analyst reads the decisions and reports in a portal. A machine-learning model is planned and marked that way below. Details are in [ARCHITECTURE.md](ARCHITECTURE.md); every document is listed in the [docs index](README.md).
 
 AWS foundation (pipeline, permissions, network): [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
 
@@ -8,11 +8,11 @@ AWS foundation (pipeline, permissions, network): [infrastructure overview](https
 
 | | |
 |---|---|
-| Purpose | Portfolio project: event-driven fraud detection, banking-style delivery, AI investigation (next) |
+| Purpose | Portfolio project: event-driven fraud detection, banking-style delivery, AI investigation |
 | AWS region | `us-east-1` |
 | Environments | dev, preprod, prod, created and deleted on demand |
-| Built so far | The AWS foundation; the fraud system (`fraud-base`, `fraud-data`, and on demand `fraud-streaming` and `fraud-processing`); the portal on EKS (`portal-base`, and on demand `portal-eks`). **Proven on 2026-12-11:** 1,000 payments scored in about a minute (922 approve, 43 review, 35 block). **Proven on 2026-12-13:** the portal on EKS read those decisions with a read-only role. The on-demand parts were then destroyed |
-| Next | Step 19: the fraud investigation agent (Amazon Bedrock) |
+| Built so far | The AWS foundation; the fraud system (`fraud-base`, `fraud-data`, and on demand `fraud-streaming` and `fraud-processing`); the portal on EKS (`portal-base`, and on demand `portal-eks`); the AI investigation agent (`fraud-agent`). **Proven on 2026-12-11:** 1,000 payments scored in about a minute (922 approve, 43 review, 35 block). **Proven on 2026-12-13:** the portal on EKS read those decisions with a read-only role. The on-demand parts were then destroyed. **Proven on 2026-12-14:** the agent wrote its first reports in AWS and the portal shows them |
+| Planned | XGBoost model beside the rules, alarms and analyst emails, starting the agent automatically |
 
 ---
 
@@ -26,20 +26,18 @@ flowchart LR
   K --> SC["Fraud scoring<br/>Lambda, 5 rules"]
   SC --> DEC[("Decisions<br/>DynamoDB, S3")]
   DEC --> POR["Portal<br/>web page on EKS"]
-  DEC -.-> AG["AI agent<br/>explains why<br/>(planned)"]
-  AG -.-> POR
+  DEC --> AG["AI agent<br/>explains why<br/>Claude on Bedrock"]
+  AG --> POR
   POR --> PER["Analyst<br/>a person decides"]
 
   classDef mine fill:#d5ecea,stroke:#0d7a73,stroke-width:1px,color:#16232a
   classDef built fill:#ffffff,stroke:#0d7a73,color:#16232a
-  classDef planned fill:#ffffff,stroke:#8a9aa1,stroke-dasharray:5 4,color:#4a5d66
   classDef person fill:#f1efe8,stroke:#5f5e5a,color:#2c2c2a
-  class K,SC,DEC,POR mine
-  class AG planned
+  class K,SC,DEC,POR,AG mine
   class PAY,PER person
 ```
 
-Green: built and proven. Dashed: planned.
+Green: built and proven.
 
 ### Who owns which part
 
@@ -55,7 +53,7 @@ flowchart TB
     FD["fraud-data<br/>DynamoDB, S3, Athena"]
     FS["fraud-streaming<br/>MSK (Kafka)"]
     FP["fraud-processing<br/>scoring + simulator Lambdas"]
-    AG["Investigation agent<br/>(planned)"]
+    AG["fraud-agent<br/>investigation agent Lambda"]
   end
   subgraph portal["risk-analytics-portal: portal team"]
     PB["portal-base<br/>ECR, read-only pod role"]
@@ -66,18 +64,16 @@ flowchart TB
 
   classDef built fill:#d5ecea,stroke:#0d7a73,color:#16232a
   classDef ondemand fill:#fff4e5,stroke:#b26b00,color:#4a2c00
-  classDef planned fill:#ffffff,stroke:#8a9aa1,stroke-dasharray:5 4,color:#4a5d66
-  class BOOT,CIT,NET,FB,FD,PB built
+  class BOOT,CIT,NET,FB,FD,PB,AG built
   class FS,FP,EKS ondemand
-  class AG planned
 ```
 
-Green: built, always on. Orange: built, created only for a demo. Dashed: planned. Every stack publishes names and IDs to SSM Parameter Store; pipelines and services read them instead of hard-coding anything.
+Green: always on, about $1 a month together. Orange: created only for a demo. Every stack publishes names and IDs to SSM Parameter Store; pipelines and services read them instead of hard-coding anything.
 
 | Repository | Owns | Uses from the platform repository |
 |---|---|---|
 | `cloudformation-infra` | Bootstrap (pipeline roles, permissions boundary), CI templates, network | — |
-| `payment-fraud-platform` (this one) | `infra/`: KMS key, MSK, DynamoDB, S3, Athena, Lambdas, ECR, roles, dashboard; backend code, tests, Dockerfiles | Network, its pipeline roles, the boundary, CI templates |
+| `payment-fraud-platform` (this one) | `infra/`: KMS key, MSK, DynamoDB, S3, Athena, Lambdas (scoring, simulator, investigation agent), ECR, roles, dashboard; backend code, tests, Dockerfiles | Network, its pipeline roles, the boundary, CI templates |
 | `risk-analytics-portal` | `infra/`: EKS, ECR, read-only pod role (no KMS key: it stores no data); Streamlit portal, Dockerfile, Helm chart | Network, its pipeline roles, the boundary, CI templates |
 
 ---
@@ -158,29 +154,32 @@ sequenceDiagram
   participant K as MSK (Kafka)
   participant S as Scoring Lambda
   participant D as DynamoDB
+  participant A as Investigation agent
+  participant B as Claude (Bedrock)
   participant P as Portal (analyst)
-  participant A as Investigation Agent (planned)
-  participant B as Bedrock (planned)
 
   SIM->>K: card payment to payments.raw
   K->>S: batch of payments
   S->>D: read customer profile
   S->>S: five fraud rules
   S->>D: save decision (APPROVE / REVIEW / BLOCK)
-  P->>D: read decisions, riskiest first
-  Note over K,B: Planned, not built yet
-  D-->>A: stream event (REVIEW or BLOCK only)
-  loop up to 8 read-only tool calls
-    A->>B: what evidence is needed?
-    B-->>A: call a tool
-    A->>D: fetch evidence
+  Note over A: someone starts the pipeline job
+  A->>D: which REVIEW and BLOCK payments wait?
+  loop at most 8 lookups per payment
+    A->>B: the case so far
+    B-->>A: look this up
+    A->>D: read (this case only)
   end
-  A->>D: save investigation report
-  A-->>P: email: case ready
-  P->>D: analyst reads the report and decides
+  B-->>A: report with evidence
+  A->>A: check the report
+  A->>D: save it on the payment
+  P->>D: read decisions and reports
+  Note over P: a person decides
 ```
 
-Steps after the note are designed, not built: the investigation agent, and an XGBoost score beside the rules. The agent will **recommend; a person decides.** It will have read-only access and cannot block cards, move money or contact customers.
+The agent **recommends; a person decides.** It can read the two fraud tables and write only its own report: it cannot change a decision, block cards, move money or contact customers. A run costs about 1 cent per payment. How it works: [ARCHITECTURE.md section 5](ARCHITECTURE.md#5-fraud-investigation-agent).
+
+![AI investigation report for a $4.49 payment: likely fraud, with evidence and suggested next steps](images/ai-report-review.png)
 
 ---
 
@@ -259,7 +258,7 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Step 16: backend code: fraud rules, simulator, scoring handler (27 tests); scoring image built by the pipeline, scan clean | Done |
 | Step 17: `fraud-data` and `fraud-processing`; live demo of 1,000 payments end to end (MVP), run with pipeline buttons ([runbook](WORKFLOW.md#running-a-demo-session-dev-about-1-per-hour)) | Done |
 | Step 18: the risk analytics portal on EKS: pod role, Streamlit page, cluster on demand, Helm chart; read the 1,000 decisions live on 2026-12-13 | Done |
-| Step 19: the fraud investigation agent (Bedrock) | Next |
-| Later: XGBoost model, alarms and analyst emails | Planned |
+| Step 19: the fraud investigation agent (Claude on Bedrock): code, Lambda with a narrow role, reports in the portal; first reports on 2026-12-14 | Done |
+| Later: XGBoost model, alarms and analyst emails, starting the agent automatically, measuring the agent on normal payments | Planned |
 
 Step-by-step infrastructure progress: [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#progress).
