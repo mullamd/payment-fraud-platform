@@ -78,8 +78,11 @@ Written by the Scoring Lambda; partition key `card_id`.
 | `last_payment_at` | string | `"2026-10-26T14:28:51Z"` |
 | `recent_payment_times` | list of strings | last 10 timestamps |
 | `payment_count` | number | `14` (approved payments the profile has learned from) |
+| `recent_decisions` | list of maps | last 20 decisions for this card (see below) |
 
 Only `APPROVE` payments update `avg_amount`, `known_devices`, `last_country`, `last_payment_at` and `payment_count`; every payment adds to `recent_payment_times`. A field with no value yet (for example `last_country` for a card that has had no approved payment) is left out of the item.
+
+`recent_decisions` lets the Scoring Lambda handle a redelivered Kafka batch safely: a payment whose `payment_id` is already in the list gets the same decision again, and the profile is not changed, so no payment is counted twice. Each entry holds `payment_id`, `decision`, `risk_score`, `rules_fired`, `rules_version`, `decided_at` and `latency_ms`, with the same meaning as in the decision (section 2). Profiles saved before this field existed have no `recent_decisions` and start with an empty list. It is for the Scoring Lambda only: readers should use the `decisions` table.
 
 ## 4. Investigation (DynamoDB `decisions`, field `investigation`)
 

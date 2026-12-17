@@ -6,7 +6,9 @@ where each record's `key` and `value` are base64-encoded and `timestamp` is in e
 For each payment: validate it against the data contract, score it with the rules, then save
 the batch's decisions to DynamoDB and S3 (pfp.storage). A record that can't be parsed is
 logged as rejected (without its content) and does not fail the batch. A failed save does fail
-it, so Kafka redelivers the batch; the writes are idempotent, so the retry is safe.
+it, so Kafka redelivers the batch. The retry is safe: a payment its card profile already
+remembers gets the same decision and is not counted again (pfp.rules), and the writes are
+idempotent (pfp.storage).
 
 Configuration (environment variables, set by the fraud-processing stack in Step 17c):
     PROFILES_TABLE   profiles in DynamoDB; when unset, profiles are kept in memory

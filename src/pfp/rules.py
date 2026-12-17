@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from pfp.models import Decision, Payment, RuleHit
+from pfp.models import Decision, Payment, RuleHit, to_utc_z
 from pfp.profiles import Profile, Store
 
 RULES_VERSION = "1.0"
@@ -105,10 +106,15 @@ def score_payment(
 ) -> Decision:
     """Score one payment against its card's profile, then update the profile.
 
+    A payment the profile already remembers (Kafka redelivered its batch) gets the same
+    decision as the first time, and the profile is not changed: retries never count twice.
+
     received_at: when Kafka received the payment (for latency_ms); now: decision time.
     """
     now = now or datetime.now(UTC)
     profile = store.get(payment.card_id)
+    if profile is not None and (earlier := profile.remembered(payment.payment_id)) is not None:
+        return _decision(payment, earlier)
     rules = RULES
     if profile is None:
         # A card's first payment: no history yet, so only rules that need none apply.
@@ -118,21 +124,34 @@ def score_payment(
 
     risk = round(min(1.0, sum(h.weight for h in hits)), 2)
     decision = decide(risk)
-    # Only approved payments teach the profile; REVIEW and BLOCK are unconfirmed or fraud.
-    profile.update(payment, learn=decision == "APPROVE")
-    store.put(profile)
-
     latency = None
     if received_at is not None:
         latency = max(0, int((now - received_at).total_seconds() * 1000))
+    result = {
+        "payment_id": payment.payment_id,
+        "decision": decision,
+        "risk_score": risk,
+        "rules_fired": [h.model_dump() for h in hits],
+        "rules_version": RULES_VERSION,
+        # Milliseconds, as decisions are saved: a retry then saves exactly the same record.
+        "decided_at": to_utc_z(now, millis=True),
+        "latency_ms": latency,
+    }
+    # Only approved payments teach the profile; REVIEW and BLOCK are unconfirmed or fraud.
+    profile.update(payment, learn=decision == "APPROVE")
+    profile.remember(result)
+    store.put(profile)
+    return _decision(payment, result)
 
+
+def _decision(payment: Payment, result: dict[str, Any]) -> Decision:
     return Decision(
         **payment.model_dump(),
-        decision=decision,
-        risk_score=risk,
-        rules_fired=hits,
-        rules_version=RULES_VERSION,
-        decided_at=now,
-        latency_ms=latency,
-        investigation_status="NOT_REQUIRED" if decision == "APPROVE" else "PENDING",
+        decision=result["decision"],
+        risk_score=result["risk_score"],
+        rules_fired=[RuleHit(**h) for h in result["rules_fired"]],
+        rules_version=result["rules_version"],
+        decided_at=datetime.fromisoformat(result["decided_at"]),
+        latency_ms=result["latency_ms"],
+        investigation_status="NOT_REQUIRED" if result["decision"] == "APPROVE" else "PENDING",
     )
