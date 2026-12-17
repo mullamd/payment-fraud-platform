@@ -53,3 +53,18 @@ def test_rules_decide_the_same_with_dynamodb_as_in_memory(aws):
         )
         seen.add(a.decision)
     assert seen == {"APPROVE", "REVIEW", "BLOCK"}  # the comparison covered every outcome
+
+
+def test_remembered_decisions_round_trip_through_dynamodb(aws):
+    store = DynamoProfileStore(aws["profiles"])
+    p = Simulator(seed=3, cards=1).take(1)[0][0]
+    first = score_payment(p, store, now=T0)
+    item = aws["profiles"].get_item(Key={"card_id": p.card_id})["Item"]
+    assert item["recent_decisions"][0]["payment_id"] == p.payment_id
+    assert score_payment(p, store, now=T0.replace(hour=23)) == first
+
+
+def test_a_profile_saved_before_remembered_decisions_still_loads():
+    item = Profile(card_id="card-1", home_country="US", avg_amount=10.0).to_item()
+    assert "recent_decisions" not in item
+    assert Profile.from_item(item).recent_decisions == []

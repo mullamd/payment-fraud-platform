@@ -3,10 +3,15 @@
 The rules compare a payment with its card's profile. Two stores with the same interface:
 ProfileStore keeps profiles in memory (tests, local runs); DynamoProfileStore keeps them in the
 DynamoDB `profiles` table (key `card_id`) so they survive Lambda restarts.
+
+A profile also remembers its card's last decisions (`recent_decisions`). When Kafka redelivers a
+batch after a failed save, the same payments arrive again; the rules then return the remembered
+decision instead of scoring the payment a second time, so the profile never counts it twice.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +20,10 @@ from typing import Any, Protocol
 from pfp.models import SCHEMA_VERSION, Payment, to_utc_z
 
 RECENT_TIMES_KEPT = 10
+# Enough for every payment of one card in a redelivered batch, while keeping the item small
+# (DynamoDB bills each write per 1 KB of item size). A card with more payments than this in one
+# batch would be scored again for its oldest ones.
+RECENT_DECISIONS_KEPT = 20
 AVERAGE_WEIGHT_NEW = 0.2  # exponential moving average: 20% new payment, 80% history
 
 
@@ -28,6 +37,9 @@ class Profile:
     last_payment_at: datetime | None = None
     recent_payment_times: list[datetime] = field(default_factory=list)
     payment_count: int = 0
+    # Last decisions, oldest first: {payment_id, decision, risk_score, rules_fired,
+    # rules_version, decided_at, latency_ms}, as plain JSON values (see docs/DATA-CONTRACT.md).
+    recent_decisions: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def first_seen(cls, payment: Payment) -> Profile:
@@ -56,6 +68,13 @@ class Profile:
         self.last_payment_at = payment.timestamp
         self.payment_count += 1
 
+    def remembered(self, payment_id: str) -> dict[str, Any] | None:
+        """The decision already made for this payment, if the profile remembers one."""
+        return next((d for d in self.recent_decisions if d["payment_id"] == payment_id), None)
+
+    def remember(self, decision: dict[str, Any]) -> None:
+        self.recent_decisions = [*self.recent_decisions, decision][-RECENT_DECISIONS_KEPT:]
+
     def to_item(self) -> dict[str, Any]:
         """DynamoDB item (docs/DATA-CONTRACT.md section 3): numbers as Decimal, times as UTC
         strings with a Z suffix, and no attribute for a value that is not known yet."""
@@ -72,6 +91,11 @@ class Profile:
             item["last_country"] = self.last_country
         if self.last_payment_at is not None:
             item["last_payment_at"] = to_utc_z(self.last_payment_at)
+        if self.recent_decisions:
+            # DynamoDB needs Decimal, not float.
+            item["recent_decisions"] = json.loads(
+                json.dumps(self.recent_decisions), parse_float=Decimal
+            )
         return item
 
     @classmethod
@@ -88,7 +112,18 @@ class Profile:
                 datetime.fromisoformat(t) for t in item.get("recent_payment_times", [])
             ],
             payment_count=int(item.get("payment_count", 0)),
+            # Profiles written before this field existed have none: start with an empty memory.
+            recent_decisions=json.loads(
+                json.dumps(item.get("recent_decisions", []), default=_number)
+            ),
         )
+
+
+def _number(value: Any) -> int | float:
+    """DynamoDB returns numbers as Decimal: turn them back into int or float."""
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    raise TypeError(type(value).__name__)
 
 
 class Store(Protocol):

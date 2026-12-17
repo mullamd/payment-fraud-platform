@@ -5,7 +5,7 @@ import json
 import pytest
 
 from pfp.models import Decision
-from pfp.profiles import ProfileStore
+from pfp.profiles import RECENT_DECISIONS_KEPT, ProfileStore
 from pfp.rules import RULES_VERSION, decide, score_payment
 from tests.conftest import T0, make_payment
 
@@ -129,3 +129,25 @@ def test_reviewed_payment_does_not_teach_the_profile(store_with_history):
     d = score_payment(again, store_with_history, now=T0)
     assert "new_device" in {h.rule for h in d.rules_fired}  # still unknown
     assert "dev-z" not in store_with_history.get("card-1").known_devices
+
+
+def test_a_redelivered_batch_gets_the_same_decisions_and_is_not_counted_twice(store_with_history):
+    """Kafka redelivers a batch after a failed save: same answers, profile unchanged."""
+    batch = [make_payment(n=10 + i, minutes=i, amount=50.0) for i in range(3)]
+    first = [score_payment(p, store_with_history, now=T0) for p in batch]
+    profile_after_first = store_with_history.get("card-1").to_item()
+
+    retry = [score_payment(p, store_with_history, now=T0.replace(hour=23)) for p in batch]
+
+    assert [d.model_dump() for d in retry] == [d.model_dump() for d in first]
+    assert store_with_history.get("card-1").to_item() == profile_after_first
+    assert [d.decision for d in retry] == ["APPROVE", "APPROVE", "APPROVE"]
+
+
+def test_a_card_remembers_only_its_last_decisions():
+    store = ProfileStore()
+    for i in range(RECENT_DECISIONS_KEPT + 5):
+        score_payment(make_payment(n=i, minutes=-600 + 20 * i), store, now=T0)
+    remembered = [d["payment_id"] for d in store.get("card-1").recent_decisions]
+    assert len(remembered) == RECENT_DECISIONS_KEPT
+    assert remembered[-1] == make_payment(n=RECENT_DECISIONS_KEPT + 4).payment_id
