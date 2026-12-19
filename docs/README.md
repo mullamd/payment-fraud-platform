@@ -27,7 +27,6 @@ Guardrails and the shared foundation: bootstrap (pipeline roles, permissions bou
 
 | Document | What it covers |
 |---|---|
-| [Deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md) | Every infrastructure step in detail, with other options, common problems and interview answers; the [ownership model](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#ownership-model-platform-team-and-app-teams) |
 | [Docs index](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/README.md) | Templates, parameter files, pipeline and catalog files in that repository |
 
 ## Portal (`risk-analytics-portal`)

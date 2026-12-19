@@ -261,4 +261,4 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Step 19: the fraud investigation agent (Claude on Bedrock): code, Lambda with a narrow role, reports in the portal; first reports on 2026-12-14 | Done |
 | Later: XGBoost model, alarms and analyst emails, starting the agent automatically, measuring the agent on normal payments | Planned |
 
-Step-by-step infrastructure progress: [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md#progress).
+Infrastructure progress: [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
