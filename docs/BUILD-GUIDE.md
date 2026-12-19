@@ -24,7 +24,7 @@ A learning guide for building this project from scratch. Each step explains **wh
 | 11+ | Lambdas, CloudFormation, pipelines, portal, AI agent | ✅ Done |
 | Later | ML model beside the rules | Planned |
 
-This guide covers steps 0 to 6, the GitLab basics. Everything after that, with the AWS steps 1 to 19, is in the [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md).
+This guide covers steps 0 to 6, the GitLab basics. The AWS foundation is in the [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
 
 ---
 
@@ -370,4 +370,4 @@ On the free tier, required approvals are not enforced and you can approve your o
 
 ## Next
 
-The AWS steps, from the first sign-in to the AI agent, continue in the [deployment guide](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/DEPLOYMENT-GUIDE.md).
+The AWS foundation continues in the [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
