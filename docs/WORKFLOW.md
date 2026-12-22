@@ -6,12 +6,12 @@ How a change moves from a developer's laptop to production.
 
 ## 0. Three repositories, three pipelines
 
-Each team owns its own infrastructure and deploys it with its own pipeline. All three pipelines include the same shared CI templates from `cloudformation-infra/ci/` (pinned to a version such as `ci-v1`), so every repository plans, checks, approves and destroys CloudFormation stacks the same way.
+Each team owns its own infrastructure and deploys it with its own pipeline. All three pipelines include the same shared CI templates from `cloudformation-infra/ci/` (pinned to a version such as `ci-v2`), so every repository plans, checks, approves and destroys CloudFormation stacks the same way.
 
 | | A. Platform: `cloudformation-infra` | B. Backend: `payment-fraud-platform` (this repository) | C. Portal: `risk-analytics-portal` |
 |---|---|---|---|
 | Owns | Bootstrap (pipeline roles, permissions boundary), CI templates, network | `infra/`: KMS key, MSK, DynamoDB, S3, Athena, Lambdas, ECR, roles; backend code | `infra/`: KMS key, EKS, ECR, pod role; portal code and Helm chart |
-| Pipeline | Validate → deploy shared stacks (network) → approvals | Validate → **infra** (its own stacks) → build → push images to ECR → update Lambda functions → verify | Validate → **infra** (its own stacks, EKS) → build → push image to ECR → `helm upgrade` → verify |
+| Pipeline | Validate → deploy shared stacks (network) → approvals | Validate → test → build → push the image to ECR → deploy (its own stacks and Lambda functions) | Validate → **infra** (its own stacks, EKS) → build → push image to ECR → `helm upgrade` → verify |
 | AWS permissions | Shared stacks only; the bootstrap is applied by an administrator | Its own `pfp-*-fraud-*` stacks; may create roles only with the permissions boundary; push its images; update its Lambda functions | Its own `pfp-*-portal-*` stacks; roles only with the boundary; push its image; deploy to its EKS namespace |
 
 **A. Platform deployment**
@@ -25,9 +25,9 @@ Each team owns its own infrastructure and deploys it with its own pipeline. All 
 
 1. A developer changes backend code, its infrastructure in `infra/`, or both, in one merge request.
 2. GitLab CI validates templates and code (cfn-lint, ruff, pytest, scans).
-3. The `infra` stage deploys this repository's stacks with the shared templates (same plan, safety check and approvals as the platform).
-4. CI builds the images and pushes them to Amazon ECR.
-5. A deployment job updates the Lambda functions.
+3. CI builds the image and pushes it to Amazon ECR.
+4. The `deploy` stage deploys this repository's stacks from `infra/` with the shared templates (same plan, safety check and approvals as the platform).
+5. Manual deploy jobs put the newest image on the Lambda functions.
 
 **C. Portal deployment** follows the same steps in `risk-analytics-portal`, with its EKS stack in `infra` and `helm upgrade` as the deployment job.
 
@@ -40,53 +40,59 @@ The pipelines are independent: a change in one repository never rebuilds another
 | `main` | Source of truth; always deployable | Protected: no direct pushes, no force push, merge only via merge request (Maintainers) |
 | `feature/*` | One branch per task, e.g. `feature/PFP-101-velocity-rule` | Branched from `main`, short-lived, deleted after merge |
 | `hotfix/*` | Urgent production fix | Branched from `main`, goes through the same pipeline |
-| Tags `v*` | Release versions, e.g. `v1.2.0` | Only tags deploy to prod |
+| Tags `v*` | Release versions, e.g. `v1.2.0` | Mark a release (planned); prod deploys from `main` after approval |
 
 **Merge request rules:** all threads resolved, source branch deleted on merge, squash commits encouraged, pipeline must succeed (enabled once the pipeline exists).
 
 **Commit messages** follow Conventional Commits: `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, `ci:`.
 
-Both repositories use the same branching rules.
+All three repositories use the same branching rules.
 
 ## 2. Developer workflow (application)
 
 1. `git switch -c feature/PFP-123-short-description`
 2. Commit and push. The pipeline runs lint, unit tests, and security scans.
-3. Optionally run the manual `deploy:dev` job to try the change in dev.
-4. Open a merge request to `main`.
-5. Review, resolve all threads, merge.
-6. `main` builds once and deploys automatically to dev.
-7. Preprod and prod are deployed by approval; prod only from a release tag.
+3. Open a merge request to `main`.
+4. Review, resolve all threads, merge.
+5. `main` builds the image once and deploys the always-on stacks to dev; on-demand stacks and Lambda updates are manual jobs.
+6. Preprod and prod are deployed from `main` by approval.
 
 ## 3. Backend pipeline
+
+Dashed boxes are planned, not built.
 
 ```mermaid
 flowchart TD
     A[Push to feature branch] --> B[Merge request]
     B --> C[Merge to main]
-    C --> D[Validate<br/>cfn-lint · lint · tests · SAST · secrets · deps]
-    D --> IN[Infra stage<br/>own stacks via shared ci-v1 templates<br/>change set · safety check]
-    IN --> E[Build 2 images<br/>push to ECR as sha tag]
-    E --> F[Amazon Inspector scan]
-    F --> G{EventBridge gate<br/>critical CVEs?}
-    G -- yes --> H[Block deploy<br/>SNS alert]
-    G -- no --> I[API destination<br/>triggers GitLab deploy pipeline]
-    I --> J[Update Lambda code<br/>publish version · move live alias]
-    J --> L[Post-deploy verification]
-    L --> M[dev → preprod → prod]
+    C --> D[Validate<br/>cfn-lint · lint · tests · SAST · secrets]
+    D --> E[Build 1 image<br/>push to ECR as sha tag<br/>basic scan on push]
+    E --> IN[Deploy to dev<br/>own stacks via shared ci-v2 templates<br/>change set · safety check]
+    IN --> LU[Update Lambdas<br/>manual job]
+    LU --> M[preprod → prod<br/>manual approval]
+    E -.-> F[Amazon Inspector scan]
+    F -.-> G{EventBridge gate<br/>critical CVEs?}
+    G -. yes .-> H[Block deploy<br/>SNS alert]
+    G -. no .-> I[API destination<br/>triggers GitLab deploy pipeline]
+    I -.-> J[Publish version<br/>move live alias]
+    J -.-> L[Post-deploy verification]
+
+    classDef planned stroke-dasharray: 5 5
+    class F,G,H,I,J,L planned
 ```
 
 ### Stages
 
 | Stage | Jobs |
 |---|---|
-| `validate` | yamllint, cfn-lint on `infra/`, ruff, pytest, GitLab SAST, secret detection, dependency scanning |
-| `infra` | This repository's stacks (`fraud-base`, `fraud-streaming`, `fraud-data`) with the shared CI templates: change set, safety check, approvals for preprod and prod; manual destroy jobs |
+| `validate` | yamllint, ruff, cfn-lint on `infra/`, parameter files |
+| `test` | pytest with coverage, GitLab SAST, secret detection |
 | `build` | `docker build` for the one image `fraud-scoring` (scoring, simulator and investigation agent); smoke test in the pipeline; push to ECR tagged with the full commit SHA; ECR scans on push |
-| `deploy` | Read function names from SSM; `aws lambda update-function-code` + publish version + update `live` alias |
-| `verify` | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
-| `notify` | SNS email with result |
-| manual | `lambda-rollback` |
+| `deploy` | This repository's stacks with the shared CI templates: change set, safety check, approvals for preprod and prod. The jobs for `fraud-processing` and `fraud-agent` put the newest image on the Lambdas |
+| `demo` | Manual: send payments, run the investigation agent |
+| `verify` (planned) | Health checks, end-to-end business tests, bake period (see [NOTIFICATIONS.md](NOTIFICATIONS.md)) |
+| `notify` (planned) | SNS email with result |
+| `destroy` | Manual destroy jobs |
 
 ### How the scoring image is built
 
@@ -116,7 +122,7 @@ flowchart LR
 | OS updates | `dnf upgrade -y --releasever=latest` at build time: the base image lags behind OS security fixes. The first image (no updates) scanned 0 critical, 24 high, 23 medium, 7 low, all in OS packages; none in our code |
 | Scanning | ECR basic scanning (free) checks OS packages only, not Python libraries; Amazon Inspector enhanced scanning covers both (planned with the security gate) |
 
-This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `infra` stage above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
+This repository's own infrastructure jobs (including creating and removing MSK on demand) run in the `deploy` and `destroy` stages above. Shared infrastructure (network) and the bootstrap belong to `cloudformation-infra`. The portal's EKS cluster, image build and Helm deployment run in the `risk-analytics-portal` pipeline.
 
 ## 4. Security gate (EventBridge, planned)
 
@@ -126,7 +132,7 @@ This repository's own infrastructure jobs (including creating and removing MSK o
 4. **Critical findings:** deployment is blocked and SNS emails the team the image tag and CVE list.
 5. **No critical findings:** an EventBridge **API destination** calls the GitLab pipeline trigger API with `IMAGE_TAG`. The GitLab token is stored in an EventBridge **connection** (Secrets Manager).
 
-Result: nothing reaches EKS or Lambda without passing a vulnerability scan.
+Result: nothing would reach EKS or Lambda without passing a vulnerability scan.
 
 ## 5. Build once, deploy many
 
@@ -134,11 +140,11 @@ Images are built once on `main` and the **same image tag** is promoted through e
 
 ## 6. Environment promotion
 
-| Environment | Trigger | Verification |
+| Environment | Trigger | Verification (planned) |
 |---|---|---|
 | dev | Automatic on merge to `main` | Health checks + smoke test |
 | preprod | Manual approval, after dev | Integration tests, load test, security checks, 10-minute bake |
-| prod | Release tag `v*` + manual approval | Smoke test, 10-minute bake, monitoring |
+| prod | Manual approval, after preprod | Smoke test, 10-minute bake, monitoring |
 
 Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
@@ -147,7 +153,7 @@ Details per environment are in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 Today the manual deploy job passes the newest image to CloudFormation, which updates the function. The design for a running production system:
 
 ```bash
-FUNCTION=$(aws ssm get-parameter --name /pfp/$ENV/data/lambda/fraud-scoring --query Parameter.Value --output text)
+FUNCTION="pfp-$ENV-fraud-scoring"
 aws lambda update-function-code --function-name "$FUNCTION" --image-uri "$ECR_REPO:$IMAGE_TAG"
 aws lambda wait function-updated --function-name "$FUNCTION"
 VERSION=$(aws lambda publish-version --function-name "$FUNCTION" --query Version --output text)
@@ -175,7 +181,7 @@ Two programs, both in this repository:
 
 | Program | Runs where | What it does |
 |---|---|---|
-| `src/pfp/producer.py` (sender) | Inside the VPC: the simulator Lambda (Step 17c), because MSK has no public access | Sends simulated payments to `payments.raw` at a fixed rate; key = `card_id`; IAM sign-in on port 9098 |
+| `src/pfp/producer.py` (sender) | Inside the VPC: the simulator Lambda, because MSK has no public access | Sends simulated payments to `payments.raw` at a fixed rate; key = `card_id`; IAM sign-in on port 9098 |
 | `src/scripts/live_feed.py` | Your computer | Follows the scoring Lambda's CloudWatch logs and prints each decision with its reasons, plus running totals |
 
 ```text
@@ -206,7 +212,7 @@ All buttons are manual jobs on the latest `main` pipeline (Build → Pipelines).
 | 5 | ■ `destroy:fraud-processing:dev` | 10-20 min | Removes the Lambdas, trigger and dashboard. Slow because AWS removes the Lambdas' network interfaces in the background (no cost while it waits) |
 | 6 | ■ `destroy:fraud-streaming:dev` | 5-10 min | Removes Kafka: costs stop |
 
-**First live run (2026-12-11):** 1,000 payments in 66.6 seconds; 922 approved, 43 review, 35 blocked, exactly as in the rehearsal below; 1,000 decisions in DynamoDB, the same counts from Athena; the whole session took about 50 minutes and cost about $1.
+**First live run (2026-12-11):** 1,000 payments in 66.6 seconds; 922 approved, 43 review, 35 blocked, exactly as in the rehearsal above; 1,000 decisions in DynamoDB, the same counts from Athena; the whole session took about 50 minutes and cost about $1.
 
 Decisions stay in DynamoDB and S3 (`fraud-data`, always on, about $0 idle), so they can be queried with Athena after the session.
 

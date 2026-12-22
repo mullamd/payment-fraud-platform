@@ -3,13 +3,13 @@
 
 # --- Runtime
 boto3>=1.35,<2                          # AWS SDK (DynamoDB, S3, Athena, SNS, Bedrock)
-confluent-kafka>=2.5,<3                 # Kafka client
-aws-msk-iam-sasl-signer-python>=1.0,<2  # IAM authentication for Amazon MSK
+kafka-python>=3,<4                      # Kafka client (IAM sign-in to Amazon MSK is built in)
 pydantic>=2.8,<3                        # Typed payment and decision models
 
 # --- Development and CI tools
 pytest>=8,<9                            # unit tests
 pytest-cov>=5,<8                        # test coverage
+moto[dynamodb,s3]>=5,<6                 # fake AWS for the unit tests
 ruff>=0.6,<1                            # linter and formatter
 yamllint>=1.35,<2                       # YAML lint (same check as the pipeline)
 cfn-lint>=1.10,<2                       # CloudFormation template validation

@@ -19,7 +19,6 @@ Every document for the payment fraud platform, across all three repositories.
 | [ENVIRONMENTS.md](ENVIRONMENTS.md) | dev, preprod, prod: stacks, parameters, settings, naming, tagging, account strategy |
 | [NOTIFICATIONS.md](NOTIFICATIONS.md) | SNS notifications, post-deployment verification, rollback |
 | [COST.md](COST.md) | Cost estimates, cost controls, teardown |
-| [BUILD-GUIDE.md](BUILD-GUIDE.md) | Build order for the whole project: what, how and why for every step |
 
 ## Platform repository (`cloudformation-infra`)
 

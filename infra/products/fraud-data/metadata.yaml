@@ -8,7 +8,7 @@ owner: fraud-team
 template: template.yaml
 
 depends_on: [fraud-base (KMS key)]
-used_by: [scoring Lambda (Step 17c), investigation agent (decisions stream, later), risk analytics portal (Step 18)]
+used_by: [scoring Lambda, investigation agent, risk analytics portal]
 
 parameters:
   ProjectName: Project prefix (default pfp)
