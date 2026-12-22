@@ -9,7 +9,8 @@
 # destroy:  manual; dev and prod need CONFIRM_DESTROY=<stack name>.
 # build:    the scoring Lambda image: built and smoke-tested on merge requests; on main
 #           also pushed to ECR (tag = commit SHA).
-# Later phases add: Lambda deploy, verification, notifications.
+# demo:     manual; sends payments and runs the investigation agent (dev only).
+# Planned, not built: automatic verification and notifications.
 # See docs/WORKFLOW.md for the full design.
 #
 # Required CI/CD variables (protected): AWS_ROLE_ARN, CFN_EXECUTION_ROLE_ARN,

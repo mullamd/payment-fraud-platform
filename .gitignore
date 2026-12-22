@@ -19,20 +19,11 @@ htmlcov/
 credentials
 .aws/
 
-# ML artifacts (large files are rebuilt by the pipeline)
-ml/data/
-ml/artifacts/*.pkl
-*.joblib
-
 # CloudFormation packaging output
 infra/.packaged/
 packaged-*.yaml
 
-# Helm
-helm/**/charts/*.tgz
-
-# Docker / local data
-local/data/
+# Logs
 *.log
 
 # IDE and OS

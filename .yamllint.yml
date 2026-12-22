@@ -3,7 +3,6 @@ extends: default
 ignore: |
   .venv/
   .cache/
-  helm/**/templates/
 
 rules:
   line-length: disable

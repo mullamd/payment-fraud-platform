@@ -58,7 +58,7 @@ Worst case the controls below are designed to prevent: everything left on in dev
 | No NAT gateway | Private subnets have no internet route. S3 and DynamoDB use free gateway endpoints; other AWS services use interface endpoints only while a session runs. The Investigation Agent runs outside the VPC and calls Bedrock and DynamoDB directly, so it needs no endpoints |
 | No load balancer | Streamlit reached with `kubectl port-forward` |
 | ECR lifecycle policy | Old feature-branch images expire automatically |
-| Local-first development | Kafka, DynamoDB Local, Lambdas, and Streamlit run in Docker for free |
+| Local-first development | Unit tests use fake AWS services, and the simulator and rules run on a laptop without Kafka, for free |
 | Local GitLab Runner | Avoids the 400 free shared-runner minutes per month |
 
 ## 4. Teardown

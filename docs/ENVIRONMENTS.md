@@ -37,6 +37,8 @@ Parameter files live next to their templates: `cloudformation-infra/environments
 
 ## Settings per environment
 
+Alarm notifications, the bake period and preprod load tests are planned.
+
 | Setting | dev | preprod | prod |
 |---|---|---|---|
 | MSK | Serverless, on demand | Serverless, on demand | Serverless (a busy system would compare provisioned brokers) |
@@ -52,7 +54,7 @@ Parameter files live next to their templates: `cloudformation-infra/environments
 
 ## Naming and tagging
 
-- Stacks: `pfp-<env>-<product>`; resources: `pfp-<env>-<component>` (for example the `pfp-dev-decisions` table).
+- Stacks: `pfp-<env>-<product>`; resources: `pfp-<env>-<component>` (for example the `pfp-dev-fraud-decisions` table).
 - SSM parameters: `/pfp/<env>/<product>/...`.
 - Tags on every resource today:
 

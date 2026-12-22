@@ -215,7 +215,7 @@ flowchart TB
     I1["validate templates"] --> I2["shared stacks<br/>network"]
   end
   subgraph back["payment-fraud-platform pipeline"]
-    B1["lint, tests,<br/>cfn-lint, scans"] --> B0["infra: own stacks<br/>key, MSK, data"] --> B2["build images,<br/>push to ECR"] --> B3["update Lambdas,<br/>move live alias"]
+    B1["lint, tests,<br/>cfn-lint, scans"] --> B2["build image,<br/>push to ECR"] --> B0["own stacks<br/>key, MSK, data"] --> B3["update Lambdas<br/>(manual job)"]
   end
   subgraph ui["risk-analytics-portal pipeline"]
     U1["lint, tests,<br/>Helm lint"] --> U0["infra: own stacks<br/>pod role, EKS"] --> U2["build image,<br/>push to ECR"] --> U3["helm upgrade<br/>on EKS"]
@@ -253,12 +253,12 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | Final architecture: platform repository + app-owned infrastructure | Done |
 | Shared CI templates (`ci-v1`; `ci-v2` adds `CAPABILITIES` for stacks that create IAM roles) | Done |
 | Bootstrap: permissions boundary and this repository's pipeline roles (CI/CD variables set) | Done |
-| Step 14: `fraud-base` (KMS, ECR, security groups, scoring role), deployed in dev | Done |
-| Step 15: `fraud-streaming` (MSK Serverless, on demand): ▶ deploy, ■ destroy; proven in dev, then deleted | Done |
-| Step 16: backend code: fraud rules, simulator, scoring handler (27 tests); scoring image built by the pipeline, scan clean | Done |
-| Step 17: `fraud-data` and `fraud-processing`; live demo of 1,000 payments end to end (MVP), run with pipeline buttons ([runbook](WORKFLOW.md#running-a-demo-session-dev-about-1-per-hour)) | Done |
-| Step 18: the risk analytics portal on EKS: pod role, Streamlit page, cluster on demand, Helm chart; read the 1,000 decisions live on 2026-12-13 | Done |
-| Step 19: the fraud investigation agent (Claude on Bedrock): code, Lambda with a narrow role, reports in the portal; first reports on 2026-12-14 | Done |
+| `fraud-base` (KMS, ECR, security groups, scoring role), deployed in dev | Done |
+| `fraud-streaming` (MSK Serverless, on demand): ▶ deploy, ■ destroy; proven in dev, then deleted | Done |
+| Backend code: fraud rules, simulator, scoring handler, investigation agent (122 tests); scoring image built by the pipeline, scan clean | Done |
+| `fraud-data` and `fraud-processing`; live demo of 1,000 payments end to end (MVP), run with pipeline buttons ([runbook](WORKFLOW.md#running-a-demo-session-dev-about-1-per-hour)) | Done |
+| The risk analytics portal on EKS: pod role, Streamlit page, cluster on demand, Helm chart; read the 1,000 decisions live on 2026-12-13 | Done |
+| The fraud investigation agent (Claude on Bedrock): code, Lambda with a narrow role, reports in the portal; first reports on 2026-12-14 | Done |
 | Later: XGBoost model, alarms and analyst emails, starting the agent automatically, measuring the agent on normal payments | Planned |
 
 Infrastructure progress: [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
