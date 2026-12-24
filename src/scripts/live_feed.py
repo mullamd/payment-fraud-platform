@@ -24,6 +24,9 @@ from typing import Any
 
 COLORS = {"APPROVE": "\033[32m", "REVIEW": "\033[33m", "BLOCK": "\033[31m"}
 RESET = "\033[0m"
+# Lambda copies send their logs a few seconds apart (9 s seen with 1,000 payments), so
+# every poll also reads the last 30 seconds again. Lines already shown are skipped.
+LATE_MS = 30_000
 
 
 def parse(message: str) -> dict[str, Any] | None:
@@ -74,9 +77,13 @@ def events(
 ) -> Iterator[dict[str, Any]]:
     """New log events, oldest first; polls every 2 seconds (`polls` limits it, for tests)."""
     seen: set[str] = set()
+    first_ms = start_ms
     done = 0
     while polls is None or done < polls:
-        kwargs: dict[str, Any] = {"logGroupName": group, "startTime": start_ms}
+        kwargs: dict[str, Any] = {
+            "logGroupName": group,
+            "startTime": max(first_ms, start_ms - LATE_MS),
+        }
         while True:
             page = logs.filter_log_events(**kwargs)
             for e in page.get("events", []):

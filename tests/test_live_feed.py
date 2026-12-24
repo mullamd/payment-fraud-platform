@@ -5,7 +5,7 @@ import json
 from collections import Counter
 from datetime import UTC, datetime
 
-from scripts.live_feed import events, follow, format_decision, format_totals, parse
+from scripts.live_feed import LATE_MS, events, follow, format_decision, format_totals, parse
 
 WHEN = datetime(2026, 12, 11, 14, 32, 7, tzinfo=UTC)
 
@@ -70,7 +70,16 @@ def test_events_follow_pages_and_skip_duplicates():
     got = list(events(logs, "/aws/lambda/x", 0, sleep=lambda _: None, polls=2))
     assert [e["eventId"] for e in got] == ["1", "2"]
     assert logs.calls[1]["nextToken"] == "t"
-    assert logs.calls[2]["startTime"] == 2000  # the next poll starts at the newest event
+    assert logs.calls[2]["startTime"] == 0  # never before the start the user asked for
+
+
+def test_events_that_arrive_late_are_not_missed():
+    newest = {"eventId": "1", "timestamp": 100_000, "message": "a"}
+    late = {"eventId": "2", "timestamp": 95_000, "message": "b"}  # older, but arrives later
+    logs = FakeLogs([{"events": [newest]}, {"events": [late, newest]}])
+    got = list(events(logs, "/aws/lambda/x", 50_000, sleep=lambda _: None, polls=2))
+    assert [e["eventId"] for e in got] == ["1", "2"]
+    assert logs.calls[1]["startTime"] == 100_000 - LATE_MS
 
 
 def test_follow_prints_decisions_and_batch_totals():
