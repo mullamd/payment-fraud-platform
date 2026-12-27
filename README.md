@@ -1,5 +1,7 @@
 # Real-Time Payment Fraud Detection Platform
 
+**[Project 1: Payment Fraud Detection, the whole project in diagrams](PROJECT-1-Payment-Fraud-Detection.md)**
+
 **[Project overview (diagrams)](docs/OVERVIEW.md)** · **[All documents](docs/README.md)** · [Infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md)
 
 Real-time fraud detection for card payments on AWS: payments stream through Amazon MSK (Kafka), a Lambda scores each one with fraud rules, an AI agent (Claude on Amazon Bedrock) investigates the risky ones, and analysts see the decisions and the reports in a Streamlit portal on Amazon EKS.
