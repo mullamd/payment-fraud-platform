@@ -7,7 +7,7 @@ Every document for the payment fraud platform, across all three repositories.
 | Document | What it covers |
 |---|---|
 | [Project overview](OVERVIEW.md) | Diagrams: the whole project, what happens to one payment, how a payment is scored, how each repository delivers, environments, progress |
-| [Infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md) | Diagrams: the infrastructure pipeline, permissions, the dev network |
+| [Infrastructure overview](https://github.com/mullamd/cloudformation-infra/blob/main/docs/OVERVIEW.md) | Diagrams: the infrastructure pipeline, permissions, the dev network |
 
 ## Design (this repository)
 
@@ -26,13 +26,13 @@ Guardrails and the shared foundation: bootstrap (pipeline roles, permissions bou
 
 | Document | What it covers |
 |---|---|
-| [Docs index](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/README.md) | Templates, parameter files, pipeline and catalog files in that repository |
+| [Docs index](https://github.com/mullamd/cloudformation-infra/blob/main/docs/README.md) | Templates, parameter files, pipeline and catalog files in that repository |
 
 ## Portal (`risk-analytics-portal`)
 
 | Document | What it covers |
 |---|---|
-| [README](https://gitlab.com/cloud-engineering-lab1/risk-analytics-portal) | Portal purpose and layout |
+| [README](https://github.com/mullamd/risk-analytics-portal) | Portal purpose and layout |
 
 ## Keeping documents current
 

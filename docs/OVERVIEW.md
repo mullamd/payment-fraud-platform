@@ -2,7 +2,7 @@
 
 A real-time payment fraud detection platform on AWS, shown in diagrams. Card payments stream through Kafka, are scored by fraud rules, an AI agent investigates the suspicious ones, and an analyst reads the decisions and reports in a portal. A machine-learning model is planned and marked that way below. Details are in [ARCHITECTURE.md](ARCHITECTURE.md); every document is listed in the [docs index](README.md).
 
-AWS foundation (pipeline, permissions, network): [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
+AWS foundation (pipeline, permissions, network): [infrastructure overview](https://github.com/mullamd/cloudformation-infra/blob/main/docs/OVERVIEW.md).
 
 > All data is synthetic. No real customer, card or account data is used anywhere in this project.
 
@@ -261,4 +261,4 @@ Expensive parts (MSK, EKS) are created only while needed and deleted afterwards.
 | The fraud investigation agent (Claude on Bedrock): code, Lambda with a narrow role, reports in the portal; first reports on 2026-12-14 | Done |
 | Later: XGBoost model, alarms and analyst emails, starting the agent automatically, measuring the agent on normal payments | Planned |
 
-Infrastructure progress: [infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md).
+Infrastructure progress: [infrastructure overview](https://github.com/mullamd/cloudformation-infra/blob/main/docs/OVERVIEW.md).

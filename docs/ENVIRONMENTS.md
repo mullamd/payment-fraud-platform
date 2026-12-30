@@ -1,6 +1,6 @@
 # Environments
 
-Three environments, each built from the same CloudFormation templates; only the parameter files change. Shared stacks come from [`cloudformation-infra`](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra); each application deploys its own stacks from its own `infra/` folder. Environments are **created when needed and deleted when idle**, both through the pipeline so every change is recorded.
+Three environments, each built from the same CloudFormation templates; only the parameter files change. Shared stacks come from [`cloudformation-infra`](https://github.com/mullamd/cloudformation-infra); each application deploys its own stacks from its own `infra/` folder. Environments are **created when needed and deleted when idle**, both through the pipeline so every change is recorded.
 
 | Environment | Purpose | Users | Deploy | Delete |
 |---|---|---|---|---|
