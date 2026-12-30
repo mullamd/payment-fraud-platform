@@ -2,7 +2,7 @@
 
 **[Project 1: Payment Fraud Detection, the whole project in diagrams](PROJECT-1-Payment-Fraud-Detection.md)**
 
-**[Project overview (diagrams)](docs/OVERVIEW.md)** · **[All documents](docs/README.md)** · [Infrastructure overview](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra/-/blob/main/docs/OVERVIEW.md)
+**[Project overview (diagrams)](docs/OVERVIEW.md)** · **[All documents](docs/README.md)** · [Infrastructure overview](https://github.com/mullamd/cloudformation-infra/blob/main/docs/OVERVIEW.md)
 
 Real-time fraud detection for card payments on AWS: payments stream through Amazon MSK (Kafka), a Lambda scores each one with fraud rules, an AI agent (Claude on Amazon Bedrock) investigates the risky ones, and analysts see the decisions and the reports in a Streamlit portal on Amazon EKS.
 
@@ -42,7 +42,7 @@ This $4.49 payment looked harmless. The agent saw that it was the start of a **c
 
 ![AI investigation report for a $4.49 payment: likely fraud, with evidence and suggested next steps](docs/images/ai-report-review.png)
 
-More pictures are in the [portal's README](https://gitlab.com/cloud-engineering-lab1/risk-analytics-portal). All data is synthetic.
+More pictures are in the [portal's README](https://github.com/mullamd/risk-analytics-portal). All data is synthetic.
 
 **Proven on AWS:** 1,000 payments scored end to end in about a minute, 0 errors: **922 approved, 43 to review, 35 blocked**. The portal then read them from a private EKS cluster with a read-only role, and the agent wrote its first reports for about 1 cent each. Kafka, the scoring Lambda and EKS run only during a demo, so the platform costs about $1 a month when idle.
 
@@ -54,7 +54,7 @@ Infrastructure is defined in AWS CloudFormation and delivered through GitLab CI/
 
 The fraud team **owns its infrastructure** in this repository's `infra/` folder: its KMS key, MSK, DynamoDB tables, S3, Glue and Athena, the scoring and simulator Lambdas, the investigation agent, ECR repository, roles and dashboard. The pipeline deploys those stacks and the backend code together.
 
-From [`cloudformation-infra`](https://gitlab.com/cloud-engineering-lab1/cloudformation-infra), the platform repository, it uses the shared network, its own pipeline roles, the permissions boundary and the shared CI templates. The portal ([`risk-analytics-portal`](https://gitlab.com/cloud-engineering-lab1/risk-analytics-portal)) owns its own infrastructure, including EKS, and reads fraud data through a read-only role.
+From [`cloudformation-infra`](https://github.com/mullamd/cloudformation-infra), the platform repository, it uses the shared network, its own pipeline roles, the permissions boundary and the shared CI templates. The portal ([`risk-analytics-portal`](https://github.com/mullamd/risk-analytics-portal)) owns its own infrastructure, including EKS, and reads fraud data through a read-only role.
 
 > **Built and proven:** detection, storage, the portal and the AI agent. **Planned, not built:** an XGBoost model beside the rules, alerts by email, and starting the agent automatically. The documents in [`docs/`](docs/) mark planned parts.
 
